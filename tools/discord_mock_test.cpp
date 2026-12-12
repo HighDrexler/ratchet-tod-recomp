@@ -99,11 +99,12 @@ int main()
     CHECK(f.op == 1, "SET_ACTIVITY opcode is 1");
     printf("      %s\n", f.body.c_str());
     CHECK(f.body.find("\"cmd\":\"SET_ACTIVITY\"") != std::string::npos, "cmd SET_ACTIVITY");
-    CHECK(f.body.find("\"details\":\"Metropolis, Kerwan\"") != std::string::npos, "details");
+    CHECK(f.body.find("\"details\":\"Tools of Destruction: Metropolis, Kerwan\"") != std::string::npos, "details");
     CHECK(f.body.find("\"state\":\"Playing\"") != std::string::npos, "state");
     CHECK(f.body.find("\"timestamps\":{\"start\":") != std::string::npos, "start timestamp");
-    CHECK(f.body.find("\"large_image\":\"icon\"") != std::string::npos, "large image key icon");
-    CHECK(f.body.find("\"buttons\":[{\"label\":\"GitHub\",\"url\":\"https://github.com/") != std::string::npos, "GitHub button");
+    CHECK(f.body.find("\"large_image\":\"ratchet\"") != std::string::npos, "large image key ratchet (RACiT's application)");
+    CHECK(f.body.find("Tools of Destruction Recompiled by TeRo17") != std::string::npos, "large text credits TeRo17");
+    CHECK(f.body.find("\"buttons\":[{\"label\":\"Tools of Destruction Recompiled\",\"url\":\"https://github.com/") != std::string::npos, "button to TeRo17's repository");
     srv_write(s, 1, "{\"cmd\":\"SET_ACTIVITY\",\"data\":{},\"evt\":null,\"nonce\":\"1\"}");
 
     printf("[3] unchanged -> no frame; changed -> one frame, not before the minimum interval\n");
@@ -112,7 +113,7 @@ int main()
     const ULONGLONG tc = GetTickCount64();
     CHECK(srv_read(s, f, 4000), "frame after the level changed");
     printf("      %s (after %llu ms)\n", f.body.c_str(), GetTickCount64() - tc);
-    CHECK(f.body.find("\"details\":\"Cobalia\"") != std::string::npos, "new details");
+    CHECK(f.body.find("\"details\":\"Tools of Destruction: Cobalia\"") != std::string::npos, "new details");
 
     printf("[4] ping -> pong\n");
     srv_write(s, 3, "{\"nonce\":\"abc\"}");

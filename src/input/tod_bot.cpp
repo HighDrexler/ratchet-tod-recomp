@@ -27,11 +27,11 @@
  *
  * Guest facts (static analysis of recompiled/*.cpp + ELF):
  *   hero handle = u32 (u64[P+8] & [[0x8885D8]]) >> [[0x8885DC]], P = [0x8885B4] = 0x101AEF80 (func_00024380)
- *   handle -> entity (func_00276D18, TOC 0x89FF20): T = [0x898F3C]: base = [T], count = [T+0x10];
+ *   handle -> entity (func_00276D48, TOC 0x89FF20): T = [0x898F3C]: base = [T], count = [T+0x10];
  *          idx = handle & 0xFFFF; ent = base + idx*384; VALID iff u32 [ent+0x64] == handle (ALL 32 bits).
  *          object = [ent+0x40] (hero+0x1C8D is a state byte).
  *          Fixed 2026-10: the bot compared [ent+0x64] with the 16-bit idx, so "hero" and the diag never matched.
- *   Lua get_pos (OPD 0x86C3A8 -> func_002C6DC8 -> func_0027B060): handle h -> rec = [[0x898F40]] + (h&0xFFFF)*0x90;
+ *   Lua get_pos (OPD 0x86C3A8 -> func_002C6DF8 -> func_0027B090): handle h -> rec = [[0x898F40]] + (h&0xFFFF)*0x90;
  *          x,y,z floats at rec+0x30/+0x34/+0x38.  CERTAIN for that table.
  *   hero position offset inside the hero object: NOT determined statically -> use TOD_BOT_DIAG.
  */
@@ -48,7 +48,7 @@
 #include "win32_compat.h"      /* GetTickCount64 */
 #include "cellPad.h"           /* CellPadHostInput, CELL_PAD_CTRL_* */
 extern "C" unsigned g_tod_hero_handle;   /* src/main.cpp tod_fntrace: from set_follow_cam */
-extern "C" uint32_t tod_hero_handle(void); /* tod_cheat.cpp: chain or set_follow_cam, validated as func_00276D18 */
+extern "C" uint32_t tod_hero_handle(void); /* tod_cheat.cpp: chain or set_follow_cam, validated as func_00276D48 */
 
 namespace {
 
@@ -69,7 +69,7 @@ const uint32_t kTOC        = 0x88FF38;
 const uint32_t kP_slot     = kTOC - 0x7984;   /* -> 0x101AEF80 */
 const uint32_t kMask_slot  = kTOC - 0x7960;   /* -> 0x10027BF0 (u64 mask) */
 const uint32_t kShift_slot = kTOC - 0x795C;   /* -> 0x10027BD0 (u64 shift) */
-const uint32_t kTab_slot   = 0x89FF20 - 0x6FE4; /* 0x898F3C, the slot func_00276D18 reads -> 0x1064FC80 (+0 base, +0x10 count);
+const uint32_t kTab_slot   = 0x89FF20 - 0x6FE4; /* 0x898F3C, the slot func_00276D48 reads -> 0x1064FC80 (+0 base, +0x10 count);
                                                 * the old [TOC-0x7958] = 0x8885E0 should hold the same value (diag prints both) */
 const uint32_t kHnd_slot   = 0x89FF20 - 0x6FE0; /* Lua-side TOC 0x89FF20: 0x898F40 -> 0x10723AC0 -> base of 0x90-byte records */
 
@@ -82,14 +82,14 @@ uint32_t resolve_hero()
     const uint32_t T = vm_read32(kTab_slot), idx = h & 0xFFFF;
     if (!T || vm_read32(T + 0x10) < idx) return 0;
     const uint32_t ent = vm_read32(T) + idx * 384u;
-    if (vm_read32(ent + 0x64) != h) return 0;  /* full 32-bit handle, as func_00276D18 */
+    if (vm_read32(ent + 0x64) != h) return 0;  /* full 32-bit handle, as func_00276D48 */
     return vm_read32(ent + 0x40);
 }
 
 uint32_t resolve_obj()
 {
     switch (s_base_mode) {
-    case 3: { /* the handle the level passed to set_follow_cam (func_0028BD60, src/main.cpp tod_fntrace) */
+    case 3: { /* the handle the level passed to set_follow_cam (func_0028BD90, src/main.cpp tod_fntrace) */
               if (!g_tod_hero_handle) return 0;
               uint32_t base = vm_read32(vm_read32(kHnd_slot)), h = g_tod_hero_handle & 0xFFFF;
               return base ? base + ((h << 7) & ~0x7Fu) + ((h << 4) & ~0xFu) : 0; }

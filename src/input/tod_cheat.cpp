@@ -12,28 +12,28 @@
  *   TOD_CHEAT_TID=<n>                 guest thread allowed to run guest functions (default 1 = PPU main;
  *                                     -1 = any thread that polls the pad: NOT recommended)
  * Commands:
- *   god | god=0 | nogod   invulnerability: HC+0x34 |= 4 (what health_set_invulnerability, func_002814D8,
+ *   god | god=0 | nogod   invulnerability: HC+0x34 |= 4 (what health_set_invulnerability, func_00281508,
  *                         does) + refill HC+4 = HC+8 every poll while on
- *   heal                  once: HC+4 = HC+8 (what hero_heal, func_00289240, does)
- *   bolts=N               once: hero_add_bolts(handle, N) = func_0028A850; if the counter [G+0x41C] did
+ *   heal                  once: HC+4 = HC+8 (what hero_heal, func_00289270, does)
+ *   bolts=N               once: hero_add_bolts(handle, N) = func_0028A880; if the counter [G+0x41C] did
  *                         not move, falls back to a direct write of the counter
- *   ammo | noammo         infinite-ammo flag [[0x8993A0]] (func_00288DE8 writes only that) + once
- *                         hero_give_all_ammo core func_0028AAD0(handle)
+ *   ammo | noammo         infinite-ammo flag [[0x8993A0]] (func_00288E18 writes only that) + once
+ *                         hero_give_all_ammo core func_0028AB00(handle)
  *   weapons               once: gives Ratchet ALL weapons at max level with full ammo. For weapon slot
- *                         idx = 0..30 whose definition exists (func_00462F38(idx) != 0) it calls the core of
- *                         Lua hero_give_weapon (OPD -> func_002BB748 -> func_0028B4B8(handle, idx, ammo, xp)):
- *                         func_00466918 unlocks the slot (slot = [obj+0x1A68] + idx*20; +0 id, +4 float xp,
+ *                         idx = 0..30 whose definition exists (func_00463190(idx) != 0) it calls the core of
+ *                         Lua hero_give_weapon (OPD -> func_002BB778 -> func_0028B4E8(handle, idx, ammo, xp)):
+ *                         func_00466B70 unlocks the slot (slot = [obj+0x1A68] + idx*20; +0 id, +4 float xp,
  *                         +8 float ammo, +0x10 u8 owned (<0 = not owned), +0x11 u8 level), ammo (r5, >-1) goes
- *                         through func_00465B68 (clamped to the max ammo), xp (r6, >-1) through func_00465E50 (level
- *                         = thresholds passed, capped at the weapon's max level from func_00465CB0). Passing a huge
+ *                         through func_00465DC0 (clamped to the max ammo), xp (r6, >-1) through func_004660A8 (level
+ *                         = thresholds passed, capped at the weapon's max level from func_00465F08). Passing a huge
  *                         xp therefore gives the max level. Then hero_give_all_ammo core (0028AAD0) tops up ammo.
  *                         Usage: TOD_CHEAT=god,weapons,ammo
  *                         Slot 31 (DECRYPTOR) is NOT given: the core asserts idx < 0x1F (cmplwi 0x1F in
- *                         func_0028B4B8 and func_002890D8; the assert is only logged but the slot table has
+ *                         func_0028B4E8 and func_00289108; the assert is only logged but the slot table has
  *                         31 entries, 0..30, so slot 31 would write out of bounds).
  *   equip=N               once: equips weapon slot N (same N as `weapons`), as the wheel does. Calls
- *                         func_002890D8(handle, N), the core of Lua hero_equip (name at 0x89df8c -> OPD 0x86bdc0
- *                         -> func_002B91B0): checks two hero property flags (0xB9, 0x211), then the virtual
+ *                         func_00289108(handle, N), the core of Lua hero_equip (name at 0x89df8c -> OPD 0x86bdc0
+ *                         -> func_002B91E0): checks two hero property flags (0xB9, 0x211), then the virtual
  *                         method [[obj+0x1E00]->vtbl+0x1C](obj+0x1E00, slot, 0). The weapon must be owned
  *                         (run `weapons` first; the order inside one command line is kept).
  *   fx=<tag>              prints "[cheat] fx <tag> frame=<n> t=<s>" (n = RSX present counter g_rsx_engine_frame)
@@ -46,17 +46,17 @@
  *                         4 TRAILER01 5 DEV_COMMENTS 6 CONCEPT_ENV 7 WRENCH_REPLACE 8 HOW_TO_DRAW 9 JAMES_ZURKON
  *                         10 CONCEPT_WEAP 11 MIRROR_LEVEL 12 SCRIPTSCREEN 13 CONCEPT_PAINT) to state S (default 1;
  *                         0 = off; valid 1..7, the game stores anything else as 0). Core of Lua set_cheat_state
- *                         (OPD 0x86BEC8 -> func_002BBB48: arg1 = cheat, arg2 = state -> func_0027A618(cheat, state)):
+ *                         (OPD 0x86BEC8 -> func_002BBB78: arg1 = cheat, arg2 = state -> func_0027A648(cheat, state)):
  *                         writes u8 [[TOC-0x6FD0] + 0x86F8 + N] (runtime state array, 14 bytes). Also mirrors it into the
  *                         profile array u8 [[TOC-0x6F2C] + 0x31D0 + N] (the one enable_all_cheats fills, so a
  *                         save/level copy does not undo it) and raises the cheat points u32 [[TOC-0x6FD0] + 0x8708]
- *                         (set_cheat_points core func_0027A608) to >= 840 (HERO_BIGHEAD's reader func_0023EDxx skips
+ *                         (set_cheat_points core func_0027A638) to >= 840 (HERO_BIGHEAD's reader func_0023EDxx skips
  *                         the effect when points < func_00011C50(1), so this is a precaution).
- *                         HERO_BIGHEAD is read by the code at 0x0023EE58..: state 0 = normal head, 1/2/3 = three
+ *                         HERO_BIGHEAD is read by the code at 0x0023EE88..: state 0 = normal head, 1/2/3 = three
  *                         bigger head scales (TOC+0x7C20 / 0x7C24 / 0x7C1C). Others are read when their screen/level
  *                         asks for them (MIRROR_LEVEL, concept art, ...): may need a level reload; not verified.
- *   allcheats             enable_all_cheats core func_0027A648 (profile: every cheat byte 0 -> 1, points = 840) +
- *                         runtime states 0..13 = 1 via func_0027A618 + points 840.
+ *   allcheats             enable_all_cheats core func_0027A678 (profile: every cheat byte 0 -> 1, points = 840) +
+ *                         runtime states 0..13 = 1 via func_0027A648 + points 840.
  *   status                hero handle, entity, object, HC, health/max/flags, bolts, ammo flag, position
  *
  * At run time: tod_cheat_enqueue("god,weapons") (any thread; the F1 settings page's Cheats tab uses it) appends commands to the
@@ -74,16 +74,16 @@
  *
  * Hero handle, 3 sources (hero_handle()): (1) the chain below; (2) g_tod_hero_handle (set_follow_cam hook);
  * (3) entity-table scan (no hook, no chain), done on the guest thread when 1 and 2 fail: entities of the table of
- * func_00276D18 whose object answers non-zero to func_0024F1D8(obj, 0xB9) (hero property that set_follow_cam
- * func_0028BD60 itself requires before accepting a target) and has a health component; the first one wins.
+ * func_00276D48 whose object answers non-zero to func_0024F208(obj, 0xB9) (hero property that set_follow_cam
+ * func_0028BD90 itself requires before accepting a target) and has a health component; the first one wins.
  *
  * Guest facts (static, recompiled/ppu_recomp_001.cpp):
  *   handle = u32 (u64[P+8] & [[0x8885D8]]) >> [[0x8885DC]], P = [0x8885B4]   (func_00024380)
- *   func_00276D18(r3 = &handle): T = [0x898F3C], idx = handle & 0xFFFF, valid if idx <= [T+0x10]
+ *   func_00276D48(r3 = &handle): T = [0x898F3C], idx = handle & 0xFFFF, valid if idx <= [T+0x10]
  *     and u32 [ent+0x64] == handle (FULL 32 bits), ent = [T] + idx*384; object = [ent+0x40]
- *   func_00251F68(obj, 0x6C) = virtual GetComponent (stub, trampoline to 0068FD20) -> health component HC:
+ *   func_00251F98(obj, 0x6C) = virtual GetComponent (stub, trampoline to 0068FD20) -> health component HC:
  *     +4 float health, +8 float max, +0x34 flags (bit 4 = invulnerable)
- *   bolts = u32 [[0x89F1B8] + 0x41C]   (get_hero_bolts, func_002D1BD0)
+ *   bolts = u32 [[0x89F1B8] + 0x41C]   (get_hero_bolts, func_002D1C00)
  *   position: get_pos record table [[0x898F40]] + (handle&0xFFFF)*0x90 + 0x30 (x y z) -- NOT verified
  *     that the hero handle indexes this table (TOD_BOT_DIAG).
  */
@@ -121,7 +121,7 @@ const uint32_t kTocLua      = 0x89FF20;
 const uint32_t kP_slot      = 0x8885B4;
 const uint32_t kMask_slot   = 0x8885D8;
 const uint32_t kShift_slot  = 0x8885DC;
-const uint32_t kEntTab_slot = kTocLua - 0x6FE4;   /* 0x898F3C, func_00276D18 */
+const uint32_t kEntTab_slot = kTocLua - 0x6FE4;   /* 0x898F3C, func_00276D48 */
 extern "C" uint32_t g_tod_moby_mgr, g_tod_spawn_toc, g_tod_spawn_toc2, g_tod_spawn_arg4[0x400], g_tod_inst_rec[0x400], g_tod_inst_mgr, g_tod_inst_toc;   /* combat_log.cpp spawn hooks */
 uint32_t s_tod_spawn_posoff = 0x18;   /* spawnpos=OFF: where the record keeps the position (research) */
 int s_tod_spawn_nowake = 0;   /* TOD_SPAWN_NOWAKE=1: clones stay asleep (research) */
@@ -134,7 +134,7 @@ extern "C" unsigned char g_ppu_vm_page[65536];
 uint32_t g_tod_import_main = 0, g_tod_import_vert = 0, g_tod_import_cls = 0, g_tod_import_ncls = 0;   /* import= (research) */
 uint32_t g_tod_import_vsize = 0, g_tod_import_gp = 0, g_tod_import_vio = 0xFFFFFFFFu;   /* vertices.dat size, gameplay.dat, IO offset of vertices */
 /* foreign classes (xclass): which slots are imported, the code ranges of their update objects and the source level's ART ids
- * translated to host slots; read by combat_log.cpp func_0068EC48 (spawn by ART id from foreign code uses the source ids) */
+ * translated to host slots; read by combat_log.cpp func_0068EEC8 (spawn by ART id from foreign code uses the source ids) */
 extern "C" { uint8_t g_tod_xslot[0x400]; uint32_t g_tod_xrange[32][2]; uint32_t g_tod_xrange_n = 0; uint16_t g_tod_xart[9][0x400]; int g_tod_xart_init = 0;
            uint32_t g_tod_xrange_src[32]; uint32_t g_tod_import_n = 0; }   /* 14/11: per import (source level) 1..8 */
 std::string g_tod_import_prefix;
@@ -146,7 +146,7 @@ extern "C" uint64_t tod_gcall_toc(void (*fn)(ppu_context*), uint32_t toc, uint64
 extern "C" void tod_lua_enqueue(const char* chunk);
 const uint32_t kRec90_slot  = kTocLua - 0x6FE0;   /* 0x898F40, get_pos records */
 const uint32_t kG_slot      = 0x89F1B8;            /* G: +0x41C bolts, +0x420 raritanium */
-const uint32_t kInfAmmo_slot = kTocLua - 0x6B80;  /* 0x8993A0, func_00288DE8 */
+const uint32_t kInfAmmo_slot = kTocLua - 0x6B80;  /* 0x8993A0, func_00288E18 */
 
 std::atomic<bool> s_on{false};   /* armed by an env var, or at run time by tod_cheat_enqueue / tod_cheat_arm (settings page) */
 bool     s_keys, s_god, s_ammo, s_refill;
@@ -163,7 +163,7 @@ extern "C" void tod_rwatch_arm(uint32_t ea);   /* tod_rwatch.cpp */
 extern "C" void tod_rwatch_dump(void);
 extern "C" void tod_rwatch_arm2(uint32_t ea, int exact);
 extern "C" void tod_wwatch_arm(uint32_t ea);   /* tod_rwatch.cpp: writes only, with values and callers */
-extern "C" uint32_t g_fx_disp_mgr, g_fx_foreign_root, g_fx_foreign_ncls, g_fx_nroots;   /* combat_log.cpp func_005F5C80 */
+extern "C" uint32_t g_fx_disp_mgr, g_fx_foreign_root, g_fx_foreign_ncls, g_fx_nroots;   /* combat_log.cpp func_005F5F00 */
 extern "C" uint32_t g_fx_host_roots[8], g_fx_foreign_roots[8];
 extern "C" uint32_t g_fx_foreign_T, g_fx_Tslot;
 extern "C" uint32_t g_fx_foreign_cls[16];
@@ -179,7 +179,7 @@ uint32_t hero_handle_chain()
     return (shift & 64) ? 0 : (uint32_t)((vm_read64(P + 8) & mask) >> (shift & 63));
 }
 
-/* func_00276D18, host side */
+/* func_00276D48, host side */
 uint32_t entity_of(uint32_t h)
 {
     if (!h) return 0;
@@ -233,7 +233,7 @@ uint32_t health_comp(uint32_t h, double t)
     const uint32_t ent = entity_of(h), obj = ent ? vm_read32(ent + 0x40) : 0;
     if (!gp(obj)) { s_hc = 0; return 0; }
     if (guest_ok() && (h != s_hc_h || obj != s_hc_obj || t - s_hc_t >= 1.0)) {
-        const uint32_t hc = (uint32_t)gcall(func_00251F68, obj, 0x6C);
+        const uint32_t hc = (uint32_t)gcall(func_00251F98, obj, 0x6C);
         if (hc != s_hc) fprintf(stderr, "[cheat] health component handle=%08X obj=%08X -> HC=%08X\n", h, obj, hc);
         s_hc = gp(hc) ? hc : 0; s_hc_h = h; s_hc_obj = obj; s_hc_t = t;
     }
@@ -255,8 +255,8 @@ void scan_hero(double t)
     for (uint32_t idx = 0; idx <= maxi; idx++) {
         const uint32_t ent = base + idx * 384u, h = vm_read32(ent + 0x64), obj = vm_read32(ent + 0x40);
         if (!h || h == 0xFFFFFFFFu || (h & 0xFFFF) != idx || !gp(obj) || !gp(vm_read32(obj))) continue;
-        if (!((uint32_t)gcall(func_0024F1D8, obj, 0xB9) & 0xFF)) continue;
-        const uint32_t hc = (uint32_t)gcall(func_00251F68, obj, 0x6C);
+        if (!((uint32_t)gcall(func_0024F208, obj, 0xB9) & 0xFF)) continue;
+        const uint32_t hc = (uint32_t)gcall(func_00251F98, obj, 0x6C);
         if (cands < 8) fprintf(stderr, "[cheat] scan: candidate handle=%08X ent=%08X obj=%08X HC=%08X\n", h, ent, obj, hc);
         cands++;
         if (gp(hc) && !s_scan_h) { s_scan_h = h; fprintf(stderr, "[cheat] hero found by entity scan: handle=%08X (idx %u of %u)\n", h, idx, maxi); }
@@ -270,10 +270,10 @@ void set_cheat(long n, long st)
 {
     if (n < 0 || n > 13) { fprintf(stderr, "[cheat] cheat: N=%ld out of range 0..13\n", n); return; }
     if (st < 0 || st > 7) st = 0;
-    gcall(func_0027A618, (uint64_t)n, (uint64_t)st);   /* core of Lua set_cheat_state */
+    gcall(func_0027A648, (uint64_t)n, (uint64_t)st);   /* core of Lua set_cheat_state */
     const uint32_t P = vm_read32(kProfile_slot), B = vm_read32(kCheatBase_slot);
     if (gp(P)) vm_write8(P + 0x31D0 + (uint32_t)n, (uint8_t)st);
-    if (st && gp(B) && vm_read32(B + 0x8708) < 840) gcall(func_0027A608, 840, 0);   /* core of set_cheat_points */
+    if (st && gp(B) && vm_read32(B + 0x8708) < 840) gcall(func_0027A638, 840, 0);   /* core of set_cheat_points */
     fprintf(stderr, "[cheat] cheat %ld = state %ld: runtime u8[%08X]=%u points=%u\n", n, st, gp(B) ? B + 0x86F8 + (uint32_t)n : 0,
             gp(B) ? vm_read8(B + 0x86F8 + (uint32_t)n) : 0, gp(B) ? vm_read32(B + 0x8708) : 0);
 }
@@ -364,9 +364,9 @@ void dump_ents()
 
 /* Live hero position = entity+0x30 (x,y,z; Y up; the entity starts with its 4x4 matrix, rows at +0,+0x10,+0x20, translation +0x30),
  * verified 25/10 by walking (snap/diff). Writing the entity (and the copies at +0x70, [ent+0x80]+0x40/+0x60) does NOT move
- * Ratchet: the controller state lives elsewhere. What works is the game's own Lua hero_warp (OPD 0x86BDF0 -> func_002B99F0 ->
- * core func_0028A070(hero handle, node id, flag)): node id indexes the get_pos record table ([[0x898F40]] + id*0x90, 4x4 matrix
- * at +0, translation +0x30; func_00276DB8) and must be < [[TOC-0x6F18]] (else assert -> sys_process_exit(1): 1st try passed the
+ * Ratchet: the controller state lives elsewhere. What works is the game's own Lua hero_warp (OPD 0x86BDF0 -> func_002B9A20 ->
+ * core func_0028A0A0(hero handle, node id, flag)): node id indexes the get_pos record table ([[0x898F40]] + id*0x90, 4x4 matrix
+ * at +0, translation +0x30; func_00276DE8) and must be < [[TOC-0x6F18]] (else assert -> sys_process_exit(1): 1st try passed the
  * entity handle 0x02990298 and the game exited). The core copies that matrix and calls the hero object's virtual warp
  * (vtable +0x58). To warp to a point: take an unused (all-zero) record id, write hero matrix + translation there, call, zero it. */
 int s_warp_flag = 0;   /* TOD_WARP_FLAG / wflag=N: third argument of the core (Lua bool) */
@@ -393,7 +393,7 @@ bool warp_to(uint32_t h, float x, float y, float z)
     const float ox = rf(ent + 0x30), oy = rf(ent + 0x34), oz = rf(ent + 0x38);
     for (uint32_t k = 0; k < 0x30; k += 4) vm_write32(rec + k, vm_read32(ent + k));
     wf(rec + 0x30, x); wf(rec + 0x34, y); wf(rec + 0x38, z); vm_write32(rec + 0x3C, vm_read32(ent + 0x3C));
-    gcall(func_0028A070, h, id, (uint64_t)s_warp_flag);
+    gcall(func_0028A0A0, h, id, (uint64_t)s_warp_flag);
     for (uint32_t k = 0; k < 0x90; k += 4) vm_write32(rec + k, borrow ? saved[k / 4] : 0);
     fprintf(stderr, "[warp] hero %08X ent=%08X (%.2f,%.2f,%.2f) -> (%.2f,%.2f,%.2f) via record %u%s flag=%d, now ent=(%.2f,%.2f,%.2f)%c", h, ent, ox, oy, oz,
             x, y, z, id, borrow ? " (borrowed)" : "", s_warp_flag, rf(ent + 0x30), rf(ent + 0x34), rf(ent + 0x38), 10);
@@ -412,7 +412,7 @@ void cine_dump(const char* tag, int id)
               P, rf(P + 0x10), rf(P + 0x14), rf(P + 0x18), vm_read32(P + 0x1C), vm_read32(P + 0x24), vm_read32(P + 0x28), vm_read32(P + 0x2C), vm_read32(P + 0x30), vm_read32(P + 0x3C),
               D, rf(D + 4), rf(D + 8), rf(D + 0xB4), V, (int)vm_read32(V), 10);
       const uint32_t dp = vm_read32(P + 0x30); if (gp(dp)) fprintf(stderr, "[cine-dump] anim@%08X: %08X %08X %08X %08X(+C frames=%d)%c", dp, vm_read32(dp), vm_read32(dp + 4), vm_read32(dp + 8), vm_read32(dp + 0xC), (int)vm_read32(dp + 0xC), 10); }
-    { /* VRAM mirror probe: where the anim container parser (func_004C2CD0) saw its chunks at queue time (0xC4EBD400..0xC4ED9F00) */
+    { /* VRAM mirror probe: where the anim container parser (func_004C2F28) saw its chunks at queue time (0xC4EBD400..0xC4ED9F00) */
       uint32_t nz = 0, nzbig = 0; for (uint32_t a = 0xC4EBD400u; a < 0xC4ED9F00u; a += 4) if (vm_read32(a)) nz++;
       for (uint32_t a = 0xC4000000u; a < 0xC5000000u; a += 4096) if (vm_read32(a) | vm_read32(a + 2048)) nzbig++;
       fprintf(stderr, "[cine-dump] vram C4EBD400..C4ED9F00 nonzero words=%u / %u ; 4K-pages with data in C4000000..C5000000 = %u / 4096 ; C4EBD580: %08X %08X %08X %08X%c", nz, (0xC4ED9F00u - 0xC4EBD400u) / 4,
@@ -422,9 +422,9 @@ void cine_dump(const char* tag, int id)
         if (gp(rp)) for (uint32_t k = 0; k < 0x40; k += 4) fprintf(stderr, " %08X", vm_read32(rp + k));
         fprintf(stderr, "%c", 10); }
 }
-/* cine=<name>: runs the Lua C function queue_cinematic (Lua table name->OPD 0x86C560 -> func_002CAB78; the Lua wrapper play_cinematic(name,
+/* cine=<name>: runs the Lua C function queue_cinematic (Lua table name->OPD 0x86C560 -> func_002CABA8; the Lua wrapper play_cinematic(name,
  * obviate_pod,unobviate_pod,warp_volume) only forwards to it). Lua 5.0.2: lua_State +8 = top, +0xC = base, TValue = 8 bytes {tt,value}. Main L =
- * [[TOC-0x6F80]+4]. Method: lua_pushstring(L,name) (func_002506E8), temporarily point L->base at the pushed string, call the C function (args
+ * [[TOC-0x6F80]+4]. Method: lua_pushstring(L,name) (func_00250718), temporarily point L->base at the pushed string, call the C function (args
  * 2..4 default), restore base/top. Result (bool) = slot at top-8. */
 bool cine_run(const std::string& name)
 {
@@ -435,32 +435,32 @@ bool cine_run(const std::string& name)
     const uint32_t buf = ((uint32_t)g_active_ctx->gpr[1] - 0x800u) & ~0xFu;
     for (size_t i = 0; i <= name.size() && i < 120; i++) vm_write8(buf + (uint32_t)i, i < name.size() ? (uint8_t)name[i] : 0);
     fprintf(stderr, "[cine] L=%08X top=%08X base=%08X name='%s'%c", L, otop, obase, name.c_str(), 10);
-    { /* name registry used by core func_0027B5B8 (stub 0x24F4D8 -> func_0007B3B0): bucket = djb2-like hash 9 bits, slot [[TOC-0x4E4C]+0x580+bucket*4] */
+    { /* name registry used by core func_0027B5E8 (stub 0x24F508 -> func_0007B3E0): bucket = djb2-like hash 9 bits, slot [[TOC-0x4E4C]+0x580+bucket*4] */
       uint32_t hv = 0, cnt = 0; { uint32_t h = 0x1505; for (size_t i = 0; i < name.size(); i++) h = h * 33u + (uint8_t)name[i]; hv = h & 0x1FF; }
       const uint32_t tb = vm_read32(kTocLua - 0x10000 + 0x18 - 0x4E4C);
       for (uint32_t i = 0; i < 512; i++) if (vm_read32(tb + 0x580 + i * 4)) cnt++;
       for (uint32_t i = 0, k = 0; i < 512 && k < 3; i++) { const uint32_t v = vm_read32(tb + 0x580 + i * 4); if (v) { k++; fprintf(stderr, "[cine] slot %u = %08X%c", i, v, 10); } }
       fprintf(stderr, "[cine] registry tb=%08X nonzero slots=%u, bucket(%s)=%u -> %08X; lookup stub 24F4D8('%s') = %d%c", tb, cnt, name.c_str(), hv,
-              vm_read32(tb + 0x580 + hv * 4), name.c_str(), (int)(int32_t)gcall(func_0024F4D8, buf, 0), 10); }
-    { const uint32_t cid = (uint32_t)gcall(func_002D1460, 0, 0), tb6 = vm_read32(kTocLua - 0x6FD0), row = tb6 + ((cid << 2) + 0x10000u - 31088u);
+              vm_read32(tb + 0x580 + hv * 4), name.c_str(), (int)(int32_t)gcall(func_0024F508, buf, 0), 10); }
+    { const uint32_t cid = (uint32_t)gcall(func_002D1490, 0, 0), tb6 = vm_read32(kTocLua - 0x6FD0), row = tb6 + ((cid << 2) + 0x10000u - 31088u);
       fprintf(stderr, "[cine] ctx id=%u row=%08X mask[+0x14]=%08X (tb=%08X)%c", cid, row, vm_read32(row + 0x14), tb6, 10); }
-    gcall(func_002506E8, L, buf);
+    gcall(func_00250718, L, buf);
     vm_write32(L + 0xC, otop);
-    const uint64_t r = gcall(func_002CAB78, L, 0);
+    const uint64_t r = gcall(func_002CABA8, L, 0);
     const uint32_t ntop = vm_read32(L + 8);
     fprintf(stderr, "[cine] queue_cinematic returned %d, top now %08X (+%u TValues), result tt=%u val=%u%c", (int)(int32_t)r, ntop, (ntop - otop) / 8,
             ntop >= otop + 8 ? vm_read32(ntop - 8) : 99u, ntop >= otop + 8 ? vm_read32(ntop - 4) : 99u, 10);
     vm_write32(L + 8, otop); vm_write32(L + 0xC, obase);
-    cine_dump("after-queue", (int)(int32_t)gcall(func_0024F4D8, buf, 0));
+    cine_dump("after-queue", (int)(int32_t)gcall(func_0024F508, buf, 0));
     return true;
 }
 
 
 /* ---- lua exec: runs a Lua source chunk inside the game's own Lua 5.0 VM (the one that runs the level scripts, so every global such as
  * Ratchet1, Clank1, B_Checkpoint_Pos_1 and every game function: switch_to_clank, hero_warp, set_segment, checkpoint_volume ... is visible).
- * Method (same hack as cine_run): push the source as a Lua string (func_002506E8 lua_pushstring), point L->base at it, call the base-library
- * C function `loadstring` (luaB_loadstring, ELF reg table 0x840E30 -> OPD 0x87DE90 -> func_0066E378, TOC 0x8AFE5C) which leaves the compiled
- * function on top, then point L->base at that function and call `pcall` (luaB_pcall, OPD 0x87DEC0 -> func_0066E7A8): it runs the chunk in
+ * Method (same hack as cine_run): push the source as a Lua string (func_00250718 lua_pushstring), point L->base at it, call the base-library
+ * C function `loadstring` (luaB_loadstring, ELF reg table 0x840E30 -> OPD 0x87DE90 -> func_0066E5F8, TOC 0x8AFE5C) which leaves the compiled
+ * function on top, then point L->base at that function and call `pcall` (luaB_pcall, OPD 0x87DEC0 -> func_0066EA28): it runs the chunk in
  * protected mode (errors are caught by the game's setjmp/longjmp). Result: pcall's boolean ends up at L->base. */
 const uint32_t kTocLib = 0x8AFE5C;   /* TOC of the Lua base library OPDs */
 uint64_t gcall_toc(void (*fn)(ppu_context*), uint32_t toc, uint64_t a0)
@@ -489,9 +489,9 @@ bool lua_exec(const std::string& code)
     const uint32_t buf = ((uint32_t)g_active_ctx->gpr[1] - 0x900u - (uint32_t)code.size() - 16u) & ~0xFu;
     for (size_t i = 0; i <= code.size(); i++) vm_write8(buf + (uint32_t)i, i < code.size() ? (uint8_t)code[i] : 0);
     fprintf(stderr, "[lua] exec L=%08X top=%08X base=%08X: %s%c", L, otop, obase, code.c_str(), 10);
-    gcall(func_002506E8, L, buf);                 /* lua_pushstring(L, buf) */
+    gcall(func_00250718, L, buf);                 /* lua_pushstring(L, buf) */
     vm_write32(L + 0xC, otop);                    /* base -> the string = arg 1 */
-    const uint32_t nres = (uint32_t)gcall_toc(func_0066E378, kTocLib, L);   /* loadstring */
+    const uint32_t nres = (uint32_t)gcall_toc(func_0066E5F8, kTocLib, L);   /* loadstring */
     const uint32_t t1 = vm_read32(L + 8);
     const uint32_t tt = t1 >= otop + 16 ? vm_read32(t1 - 8) : 99u;
     if (nres != 1 || tt != 6) {
@@ -502,7 +502,7 @@ bool lua_exec(const std::string& code)
         return true;
     }
     vm_write32(L + 0xC, t1 - 8);                  /* base -> the compiled function */
-    const uint32_t r = (uint32_t)gcall_toc(func_0066E7A8, kTocLib, L);       /* pcall(f) */
+    const uint32_t r = (uint32_t)gcall_toc(func_0066EA28, kTocLib, L);       /* pcall(f) */
     const uint32_t ntop = vm_read32(L + 8), nb = vm_read32(L + 0xC);
     fprintf(stderr, "[lua] pcall returned %u, status slot tt=%u val=%u", r, vm_read32(nb), vm_read32(nb + 4));
     if (vm_read32(nb) == 1 && vm_read32(nb + 4) == 0 && vm_read32(nb + 8) == 4) {   /* 14/11: false + error string: print it */
@@ -545,15 +545,15 @@ int lua_exec_L(uint32_t L, const char* src, uint32_t arg_tv)
     }
     const uint32_t buf = s_srcbuf ? s_srcbuf : (((uint32_t)g_active_ctx->gpr[1] - 0x900u - (uint32_t)n - 16u) & ~0xFu);
     for (size_t i = 0; i <= n; i++) vm_write8(buf + (uint32_t)i, i < n ? (uint8_t)src[i] : 0);
-    gcall(func_002506E8, L, buf);                 /* lua_pushstring(L, buf) */
+    gcall(func_00250718, L, buf);                 /* lua_pushstring(L, buf) */
     vm_write32(L + 0xC, otop);
-    const uint32_t nres = (uint32_t)gcall_toc(func_0066E378, kTocLib, L);   /* loadstring */
+    const uint32_t nres = (uint32_t)gcall_toc(func_0066E5F8, kTocLib, L);   /* loadstring */
     const uint32_t t1 = vm_read32(L + 8);
     const uint32_t tt = t1 >= otop + 16 ? vm_read32(t1 - 8) : 99u;
     int ok = 0;
     if (nres == 1 && tt == 6) {
         vm_write32(L + 0xC, t1 - 8);
-        gcall_toc(func_0066E7A8, kTocLib, L);     /* pcall(f) */
+        gcall_toc(func_0066EA28, kTocLib, L);     /* pcall(f) */
         const uint32_t nb = vm_read32(L + 0xC);
         ok = (vm_read32(nb) == 1 && vm_read32(nb + 4) == 1) ? 1 : 0;
         /* arg_tv: the chunk returned a function (pcall left: true, f); call f(value at arg_tv) the same way (the main chunk of
@@ -566,7 +566,7 @@ int lua_exec_L(uint32_t L, const char* src, uint32_t arg_tv)
             vm_write32(fslot + 8, vm_read32(arg_tv)); vm_write32(fslot + 12, vm_read32(arg_tv + 4));
             vm_write32(L + 8, fslot + 16);
             vm_write32(L + 0xC, fslot);
-            gcall_toc(func_0066E7A8, kTocLib, L);     /* pcall(f, value) */
+            gcall_toc(func_0066EA28, kTocLib, L);     /* pcall(f, value) */
             const uint32_t nb2 = vm_read32(L + 0xC);
             ok = (vm_read32(nb2) == 1 && vm_read32(nb2 + 4) == 1) ? 2 : 0;
         }
@@ -678,7 +678,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         const long n = strtol(c.c_str() + 6, 0, 10);
         const uint32_t ba = bolts_addr();
         const uint32_t before = ba ? vm_read32(ba) : 0;
-        gcall(func_0028A850, h, (uint64_t)(int64_t)n);   /* hero_add_bolts(handle, n) */
+        gcall(func_0028A880, h, (uint64_t)(int64_t)n);   /* hero_add_bolts(handle, n) */
         const uint32_t after = ba ? vm_read32(ba) : 0;
         fprintf(stderr, "[cheat] bolts += %ld via 0028A850: [%08X] %u -> %u\n", n, ba, before, after);
         if (ba && after == before && n) {
@@ -688,7 +688,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         return true;
     }
     if (!c.compare(0, 7, "import=")) {   /* research (11/11): import=<host path prefix> -> load <prefix>main.dat + <prefix>vertices.dat of
-                                             * another level into new guest memory, apply main.dat's IGHW relocations (as func_0051E450) */
+                                             * another level into new guest memory, apply main.dat's IGHW relocations (as func_0051E6A8) */
         const std::string pre = c.substr(7);
         auto gal = [&](uint32_t size) -> uint32_t {
             ppu_context fake; memset(&fake, 0, sizeof fake);
@@ -748,9 +748,9 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
     }
     if (!c.compare(0, 7, "xclass=")) {   /* research (11/11 night): xclass=FC[:INST] -> after import=, make class FC of the imported level
                                              * a class of the current one (next free slot S), then spawn=S works. What the level load
-                                             * (func_004A9D48) does for a class, redone for this one: indices + textures into free RSX
+                                             * (func_004A9FA0) does for a class, redone for this one: indices + textures into free RSX
                                              * local memory, vertices through a new IO mapping, materials appended to the level table,
-                                             * submesh material bytes, class slot, then the moby manager's class prep func_0068F570. */
+                                             * submesh material bytes, class slot, then the moby manager's class prep func_0068F7F0. */
         unsigned fc = 0, inst = 0;
         sscanf(c.c_str() + 7, "%u:%u", &fc, &inst);
         const uint32_t m = g_tod_import_main, v = g_tod_import_vert;
@@ -944,7 +944,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         const uint32_t kTocMoby = 0x8AFE5Cu, arr = vm_read32(kTocMoby - 0x5B10), cntp = vm_read32(kTocMoby - 0x5B0C) + 0x10, S = vm_read32(cntp);
         if (!gp(arr) || S >= 0x180 || vm_read32(arr + S * 4)) { fprintf(stderr, "[xclass] class array %08X count %u: slot not free\n", arr, S); return true; }
         vm_write32(arr + S * 4, cls); vm_write32(cntp, S + 1);
-        /* ART class map (global class id -> level class index; what spawn-by-id func_00011B70 -> func_006511D0 reads):
+        /* ART class map (global class id -> level class index; what spawn-by-id func_00011B70 -> func_00651450 reads):
          * M = [[0x8AFE5C-0x62F4]], +8 table of u32 (u16 ?, u16 level index; 0xFFFF = not in this level), +0xC count = the
          * level's gameplay.dat section 0x25500. Every id the source level maps to FC now maps to S (e.g. the Cragmite mother
          * 69 spawns its young by id 0x7C = Cragmite class 61). */
@@ -965,7 +965,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
               vm_write16(mt + i * 4, vm_read16(st + i * 4)); vm_write16(mt + i * 4 + 2, (uint16_t)S);
           } }
         /* Update TYPES (12/11): an object made by type id (e.g. the Cragmite mother's shot, spawn by ART id 0 with type 0x513) gets
-         * its default config from func_006510E8: M+0x1C/+0x20 = map type id -> index (gameplay section 0x25300, -1 = this level
+         * its default config from func_00651368: M+0x1C/+0x20 = map type id -> index (gameplay section 0x25300, -1 = this level
          * has no such type), M+0x14 = config sizes (0x25380), M+0x10 = config block pointers (0x25340), M+0x18 = their count. A type
          * the host level lacks gives an empty base object (vtable 0x856998) that never moves: the shot stays where it was made.
          * Every type the source level has and the host lacks is appended, pointing at the imported gameplay (already relocated). */
@@ -991,7 +991,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
                   gcopy(np, hptr, hn * 4); gcopy(ns2, hsz, hn * 4);
                   for (size_t j = 0; j < add.size(); j++) {
                       const uint32_t T = add[j], si = vm_read32(smap + T * 4);
-                      /* M+0x14 (np) = sizes, M+0x10 (ns2) = block pointers: what func_006510E8 returns in r4 / r5 */
+                      /* M+0x14 (np) = sizes, M+0x10 (ns2) = block pointers: what func_00651368 returns in r4 / r5 */
                       vm_write32(np + (hn + (uint32_t)j) * 4, vm_read32(ssz2 + si * 4));
                       vm_write32(ns2 + (hn + (uint32_t)j) * 4, vm_read32(sptr + si * 4));
                       vm_write32(hmap + T * 4, hn + (uint32_t)j);
@@ -1001,7 +1001,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
               }
           } else fprintf(stderr, "[xclass] types: none to add (map %08X n %u, source map %08X)%c", hmap, hn, smap, 10);
         }
-        /* the moby manager's per-class prep (func_0068FAE0 runs it for every class at load): +0x40 / +0x44 / +0x6C objects, from a
+        /* the moby manager's per-class prep (func_0068FD60 runs it for every class at load): +0x40 / +0x44 / +0x6C objects, from a
          * bump allocator of our own {+0 base, +4 size, +8 used from the bottom, +0xC used from the top, +0x10 started} */
         const uint32_t abn = 0x40000u, ab = galp(abn);   /* 14/11: 4 MB -> 256 KB (a class uses ~80 KB) */
         if (gp(ab)) {
@@ -1016,7 +1016,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
             void (*stf)(void*) = g_trampoline_fn;
             g_trampoline_fn = nullptr;
             g_active_ctx = &c2;
-            func_0068F570(&c2);
+            func_0068F7F0(&c2);
             while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; tf(&c2); }
             g_active_ctx = cur;
             g_trampoline_fn = stf;
@@ -1092,7 +1092,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
      * built it (position independent: only offsets inside; size at def+0x18), and the effect conduit image (fxconduit_packed.dat
      * as loaded, base + size from its IGHW header, root = [dispatcher manager+8]). fximport=PATH, in the HOST level after the
      * xclass imports: appends the definitions of the effects the host lacks (new descriptor array, new indices in the host id
-     * table), loads the conduit image relocated, and makes the dispatcher (combat_log.cpp func_005F5C80) use it for events of
+     * table), loads the conduit image relocated, and makes the dispatcher (combat_log.cpp func_005F5F00) use it for events of
      * mobys of the imported classes. Textures of effect.tp are not handled yet. */
     if (!c.compare(0, 7, "fxdump=") || !c.compare(0, 9, "fximport=")) {
         const bool dump = c[2] == 'd';
@@ -1216,7 +1216,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
                     const uint16_t v = vm_read16(cur + o);
                     if ((v & 0xFF80) == 0x8000 && v != 0x8000) { auto it = texmap.find(v & 0x7F); if (it != texmap.end()) vm_write16(cur + o, (uint16_t)(0x8000 | it->second)); }
                 }
-            /* child effects (func_005E95B8 spawns them by the u16 index of a block): (1) definitions embedded in this one, header
+            /* child effects (func_005E9838 spawns them by the u16 index of a block): (1) definitions embedded in this one, header
              * A8,0,0,1C, index at +0x20; (2) 0x80-byte emitter records: flags word (bytes <= 2, 2nd byte 1), a float, 0 or 0x01000000,
              * then index<<16. Both rules found all 60 child indices of the 279 effects Cragmite and Rykan share, no false hit
              * (scratchpad fxkids.py). Indices are rewritten from the source numbering to the host's. */
@@ -1241,7 +1241,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         }
         for (auto& a : add) vm_write32(T + 8 + a.first * 4, s2k[a.second]);
         vm_write32(EM + 0x4EC, ND);
-        /* effect count: func_005E5B58 rejects an index >= [EM+0x490] */
+        /* effect count: func_005E5DD8 rejects an index >= [EM+0x490] */
         fprintf(stderr, "[fximport] effect count [EM+0x490] %u -> %u; child indices rewritten %u, not mapped %u%c", vm_read32(EM + 0x490), k, nkid, nkidmiss, 10);
         if (vm_read32(EM + 0x490) < k) vm_write32(EM + 0x490, k);
         if (gp(Dh) && vm_read32(Dh) == D) vm_write32(Dh, ND);
@@ -1344,15 +1344,15 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
             fprintf(stderr, "%s\n", line); }
         return true;
     }
-    if (!c.compare(0, 6, "spawn=")) {   /* spawn=IDX[:N[:DIST]] (11/11): the game's full spawn func_0068EA08 of level class index IDX, N in a ring around the hero */
+    if (!c.compare(0, 6, "spawn=")) {   /* spawn=IDX[:N[:DIST]] (11/11): the game's full spawn func_0068EC88 of level class index IDX, N in a ring around the hero */
         unsigned idx = 0, n = 1, typ = 0; float dist = 6.f;
         const int na = sscanf(c.c_str() + 6, "%u:%u:%f:%x", &idx, &n, &dist, &typ);
         if (na < 1 || idx >= 0x400) return true;
-        /* 12/11: spawn=IDX:N:DIST:TYPE (hex) = no clone of a placed instance: the runtime spawn func_0068EA08 with r4 = TYPE, as the
+        /* 12/11: spawn=IDX:N:DIST:TYPE (hex) = no clone of a placed instance: the runtime spawn func_0068EC88 with r4 = TYPE, as the
          * IFF arena does (arena_spawn: r4 = FFFFFFFF = the class's own behaviour; works for classes with no placed instance) */
         const bool force_type = na >= 4;
         /* every spawned moby: [xwatch] / xlua= list, and for an imported (foreign) class the code range of its update object's own
-         * methods, so that spawn-by-ART-id calls made from it use the source level's ids (combat_log.cpp func_0068EC48) */
+         * methods, so that spawn-by-ART-id calls made from it use the source level's ids (combat_log.cpp func_0068EEC8) */
         auto xreg = [&](uint32_t ne, uint32_t nh) {
             if (gp(ne) && s_xwatch_n < 16) { s_xwatch[s_xwatch_n][0] = ne; s_xwatch[s_xwatch_n][1] = nh; s_xwatch[s_xwatch_n][2] = idx; s_xwatch_n++; s_xwatch_t = t; }
             if (idx < 0x400 && g_tod_xslot[idx] && gp(ne)) {
@@ -1378,7 +1378,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
             const float a = 6.2831853f * (float)k / (float)(n ? n : 1), x = hx + dist * cosf(a), y = hy + 0.5f, z = hz + dist * sinf(a);   /* y is up (enemies on the ground: y ~ 5 on Rykan V) */
             if (!force_type && g_tod_inst_rec[idx] && gp(g_tod_inst_mgr)) {
                 /* clone a placed instance: copy its 0x48-byte record into a guest buffer of our own (kept: the game may keep
-                 * pointers into it), new position, then the level load's spawn func_0068ED48(manager, record) */
+                 * pointers into it), new position, then the level load's spawn func_0068EFC8(manager, record) */
                 static uint32_t s_recbuf, s_recn;
                 if (!s_recbuf) {
                     ppu_context fake; memset(&fake, 0, sizeof fake);
@@ -1428,14 +1428,14 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
                 void (*stf)(void*) = g_trampoline_fn;
                 g_trampoline_fn = nullptr;
                 g_active_ctx = &c2;
-                g_tod_spawn_cloning = 1; func_0068ED48(&c2); g_tod_spawn_cloning = 0;
+                g_tod_spawn_cloning = 1; func_0068EFC8(&c2); g_tod_spawn_cloning = 0;
                 while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; tf(&c2); }
                 g_active_ctx = cur2;
                 g_trampoline_fn = stf;
-                /* wake it up and alert it, as Lua enemy_wakeup / enemy_alert do with a moby handle (cores func_00277918 /
-                 * func_0027E3A0: handle -> entity -> its update object) */
+                /* wake it up and alert it, as Lua enemy_wakeup / enemy_alert do with a moby handle (cores func_00277948 /
+                 * func_0027E3D0: handle -> entity -> its update object) */
                 const uint32_t ne = g_tod_last_spawn, nh = gp(ne) ? vm_read32(ne + 0x64) : 0;
-                /* start the update object like the runtime spawn func_0068EA08 does right after the manager's +0x2C: its vtable +0x8
+                /* start the update object like the runtime spawn func_0068EC88 does right after the manager's +0x2C: its vtable +0x8
                  * (the level load does it later for every placed moby; without it the object stays zeroed and the moby is never
                  * updated nor drawn: sp32) */
                 const uint32_t nobj = gp(ne) ? vm_read32(ne + 0x40) : 0, nvt = gp(nobj) ? vm_read32(nobj) : 0, nopd = gp(nvt) ? vm_read32(nvt + 8) : 0;
@@ -1458,18 +1458,18 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
                 if (nh && !s_tod_spawn_nowake) {
                     const uint32_t sp3 = ((uint32_t)g_active_ctx->gpr[1] - 0x1000u) & ~0xFu;
                     /* placed mobys start obviated (hidden, asleep) until their pod is unobviated: Lua unobviate(pod) calls, for
-                     * every member, func_0024F878(entity) (stub -> func_0068DE20, r2 = 0x89FF20 like the Lua natives) */
+                     * every member, func_0024F8A8(entity) (stub -> func_0068E0A0, r2 = 0x89FF20 like the Lua natives) */
                     for (uint32_t o = 0x40; o <= 0x400; o += 0x10) vm_write64(sp3 - o + 0x28, kTocLua);
-                    tod_gcall_toc(func_0024F878, kTocLua, ne, 0);
+                    tod_gcall_toc(func_0024F8A8, kTocLua, ne, 0);
                     for (uint32_t o = 0x40; o <= 0x400; o += 0x10) vm_write64(sp3 - o + 0x28, toc2);
-                    tod_gcall_toc(func_00277918, toc2, nh, 0);
+                    tod_gcall_toc(func_00277948, toc2, nh, 0);
                     for (uint32_t o = 0x40; o <= 0x400; o += 0x10) vm_write64(sp3 - o + 0x28, toc2);
-                    tod_gcall_toc(func_0027E3A0, toc2, nh, 0);
+                    tod_gcall_toc(func_0027E3D0, toc2, nh, 0);
                 }
                 fprintf(stderr, "[spawn] idx=%u #%u clone of record %08X -> %08X ent %08X handle %08X%s at %.1f %.1f %.1f (hero %.1f %.1f %.1f)\n", idx, k, src,
                         rec, ne, nh, s_tod_spawn_nowake ? "" : " woken+alerted", x, y, z, hx, hy, hz);
                 /* an imported (foreign) class: the code range of its update object's own methods, so that spawn-by-ART-id calls
-                 * made from it use the source level's ids (combat_log.cpp func_0068EC48); base / engine methods are skipped */
+                 * made from it use the source level's ids (combat_log.cpp func_0068EEC8); base / engine methods are skipped */
                 xreg(ne, nh);
                 continue;
             }
@@ -1485,7 +1485,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
             void (*saved_tf)(void*) = g_trampoline_fn;
             g_trampoline_fn = nullptr;
             g_active_ctx = &cc;
-            func_0068EA08(&cc);
+            func_0068EC88(&cc);
             while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; tf(&cc); }
             g_active_ctx = cur;
             g_trampoline_fn = saved_tf;
@@ -1496,14 +1496,14 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         }
         return true;
     }
-    if (c == "armor" || !c.compare(0, 6, "armor=")) {   /* diagnostic (11/11): armor table + protection value; armor=N equips armor N (func_001E2120) */
+    if (c == "armor" || !c.compare(0, 6, "armor=")) {   /* diagnostic (11/11): armor table + protection value; armor=N equips armor N (func_001E2150) */
         const uint32_t ent = entity_of(h), obj = ent ? vm_read32(ent + 0x40) : 0;
         if (!gp(obj)) return false;
         const uint32_t G = vm_read32(kG_slot), pd = vm_read32(obj + 0x1A68);
         const uint32_t tb = vm_read32(0x0088FF38u + 0x55CC);   /* main TOC (OPD 0x859418) */
         if (c.size() > 6) {
             const long n = strtol(c.c_str() + 6, 0, 10);
-            /* what func_001E2120 (equip armor) does: index, owned flag, protection = table[n]+0x8 */
+            /* what func_001E2150 (equip armor) does: index, owned flag, protection = table[n]+0x8 */
             if (n >= 0 && n <= 4 && gp(pd) && gp(tb)) {
                 vm_write32(pd + 0x458, (uint32_t)n);
                 vm_write32(pd + 0x440 + (uint32_t)n * 4 + 4, 1);
@@ -1520,10 +1520,10 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         }
         return true;
     }
-    if (c == "wdesc" || !c.compare(0, 7, "wflags=") || !c.compare(0, 8, "wlevels=") || !c.compare(0, 5, "wset=")) {   /* diagnostic (10/11): weapon type descriptors (func_00462F38) */
+    if (c == "wdesc" || !c.compare(0, 7, "wflags=") || !c.compare(0, 8, "wlevels=") || !c.compare(0, 5, "wset=")) {   /* diagnostic (10/11): weapon type descriptors (func_00463190) */
         if (c == "wdesc") {
             for (unsigned idx = 0; idx < 31; idx++) {
-                const uint32_t d = (uint32_t)gcall(func_00462F38, idx, 0);
+                const uint32_t d = (uint32_t)gcall(func_00463190, idx, 0);
                 if (!d) continue;
                 char line[12000]; int n = snprintf(line, sizeof line, "[wdesc] %u desc %08X:", idx, d);
                 for (uint32_t o = 0; o < 0x80; o += 4) n += snprintf(line + n, sizeof line - n, " %08X", vm_read32(d + o));
@@ -1542,14 +1542,14 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         } else if (!c.compare(0, 5, "wset=")) {   /* wset=ID:OFF:VAL writes u32 [desc+OFF] (test, 11/11: Zurkon's model ids) */
             unsigned id = 0, off = 0, v = 0;
             if (sscanf(c.c_str() + 5, "%u:%u:%u", &id, &off, &v) == 3 && id < 31 && off < 0x80 && !(off & 3)) {
-                const uint32_t d = (uint32_t)gcall(func_00462F38, id, 0);
+                const uint32_t d = (uint32_t)gcall(func_00463190, id, 0);
                 if (d) { const uint32_t old = vm_read32(d + off); vm_write32(d + off, v);
                          fprintf(stderr, "[cheat] wset %u: [%08X+%X] %08X -> %08X\n", id, d, off, old, v); }
             }
         } else if (!c.compare(0, 8, "wlevels=")) {   /* wlevels=ID:N: give a 1-level type N extra levels (test) */
             unsigned id = 0, nl = 0;
             if (sscanf(c.c_str() + 8, "%u:%u", &id, &nl) == 2 && id < 31 && nl >= 1 && nl <= 9) {
-                const uint32_t d = (uint32_t)gcall(func_00462F38, id, 0), b = d ? vm_read32(d + 0x48) : 0;
+                const uint32_t d = (uint32_t)gcall(func_00463190, id, 0), b = d ? vm_read32(d + 0x48) : 0;
                 if (b >= 0x10000 && b < 0xF0000000u) {
                     static const float thr[9] = { 1000, 2200, 3640, 5370, 5500, 20000, 37400, 58300, 83300 };   /* Combuster / Grenade XP */
                     for (uint32_t f = 0; f < 0x460; f += 0x50)   /* 14 tables of 20 words, entry n = level n */
@@ -1568,7 +1568,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         } else if (!c.compare(0, 7, "wflags=")) {   /* wflags=ID:VAL writes the low 2 bits of u32 [desc+0x18] (1 = gadget, 2 = device, 0 = weapon) */
             unsigned id = 0, v = 0;
             if (sscanf(c.c_str() + 7, "%u:%u", &id, &v) == 2 && id < 31) {
-                const uint32_t d = (uint32_t)gcall(func_00462F38, id, 0);
+                const uint32_t d = (uint32_t)gcall(func_00463190, id, 0);
                 if (d) { const uint32_t old = vm_read32(d + 0x18); vm_write32(d + 0x18, (old & ~3u) | (v & 3u));
                          fprintf(stderr, "[cheat] wflags %u: [%08X+18] %08X -> %08X\n", id, d, old, vm_read32(d + 0x18)); }
             }
@@ -1578,20 +1578,20 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
     if (c == "weapons") {
         int given = 0, tried = 0;
         for (unsigned idx = 0; idx < 31; idx++) {
-            if (!(uint32_t)gcall(func_00462F38, idx, 0)) continue;   /* no weapon definition in this slot */
+            if (!(uint32_t)gcall(func_00463190, idx, 0)) continue;   /* no weapon definition in this slot */
             tried++;
             /* hero_give_weapon core: r3 handle, r4 slot, r5 ammo (-1 = untouched), r6 xp (-1 = untouched) */
-            gcall(func_0028B4B8, h, idx, 99999, 100000000);
+            gcall(func_0028B4E8, h, idx, 99999, 100000000);
             given++;
         }
-        gcall(func_0028AAD0, h, 0);   /* hero_give_all_ammo core: refill to the new (max-level) caps */
+        gcall(func_0028AB00, h, 0);   /* hero_give_all_ammo core: refill to the new (max-level) caps */
         fprintf(stderr, "[cheat] weapons: given %d (defs found %d of 31 slots), level max (xp=1e8, capped at each weapon top level), ammo full\n", given, tried);
         return true;
     }
     if (!c.compare(0, 6, "equip=")) {
         const long n = strtol(c.c_str() + 6, 0, 10);
         if (n < 0 || n >= 31) { fprintf(stderr, "[cheat] equip: slot %ld out of range 0..30\n", n); return true; }
-        gcall(func_002890D8, h, (uint64_t)(int64_t)n);   /* core of Lua hero_equip */
+        gcall(func_00289108, h, (uint64_t)(int64_t)n);   /* core of Lua hero_equip */
         fprintf(stderr, "[cheat] equip slot %ld via 002890D8\n", n);
         return true;
     }
@@ -1610,9 +1610,9 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
     if (c == "enemybighead") { set_cheat(3, 1); return true; }
     if (c == "mirror") { set_cheat(11, 1); return true; }
     if (c == "allcheats") {
-        gcall(func_0027A648, 0, 0);   /* enable_all_cheats core: profile cheat bytes 0 -> 1, points 840 */
+        gcall(func_0027A678, 0, 0);   /* enable_all_cheats core: profile cheat bytes 0 -> 1, points 840 */
         for (long n = 0; n < 14; n++) set_cheat(n, 1);
-        fprintf(stderr, "[cheat] allcheats done (func_0027A648 + states 0..13 = 1)\n");
+        fprintf(stderr, "[cheat] allcheats done (func_0027A678 + states 0..13 = 1)\n");
         return true;
     }
     if (!c.compare(0, 8, "dsprobe=")) {   /* tod_dualsense.cpp: where does the hero keep this value (see equip=N) */
@@ -1620,7 +1620,7 @@ bool run_oneshot(const std::string& c, uint32_t h, double t)
         return true;
     }
     if (c == "giveammo") {
-        gcall(func_0028AAD0, h, 0);   /* hero_give_all_ammo core */
+        gcall(func_0028AB00, h, 0);   /* hero_give_all_ammo core */
         fprintf(stderr, "[cheat] give all ammo (0028AAD0) done\n");
         return true;
     }
@@ -1758,7 +1758,7 @@ void keys(int focused, double t)
 extern "C" int tod_lua_exec_L(uint32_t L, const char* src, uint32_t arg_tv) { return lua_exec_L(L, src, arg_tv); }   /* quit125: see lua_exec_L */
 extern "C" int tod_lua_exec_L_quiet(uint32_t L, const char* src, uint32_t arg_tv) { s_exec_quiet = 1; const int r = lua_exec_L(L, src, arg_tv); s_exec_quiet = 0; return r; }   /* alert10: every frame, no log line */
 
-/* Shared with tod_bot.cpp: the hero handle validated the way func_00276D18 does (0 = none). */
+/* Shared with tod_bot.cpp: the hero handle validated the way func_00276D48 does (0 = none). */
 extern "C" uint32_t tod_hero_handle(void) { return hero_handle(); }
 /* The hero's game object ([entity+0x40]), 0 without a valid hero (tod_dualsense.cpp reads the equipped weapon from it). */
 extern "C" uint32_t tod_hero_object(void)
@@ -1766,6 +1766,38 @@ extern "C" uint32_t tod_hero_object(void)
     const uint32_t ent = entity_of(hero_handle());
     const uint32_t obj = ent ? vm_read32(ent + 0x40) : 0;
     return gp(obj) ? obj : 0;
+}
+
+/* RACiT 12/11: the hero object for the DualSense weapon triggers WITHOUT the cheats. tod_hero_object() needs a hero
+ * handle, and with TOD_CHEAT off nothing finds one in this build: the entity scan (source 3) runs from the cheat poll
+ * only, and the set_follow_cam hook (source 2) is not in the lifted code. The owner's first DualSense run (test133 ToD4,
+ * 11/12) never left "weapon none (no hero)": no adaptive triggers, no shot kicks, in 5 minutes of Metropolis. Here, when
+ * that fails, the game's own get-player function: func_001E1FA8(0) (player record [TOC+0x559C] + 0x58*n, its object by
+ * handle), the very call whose result the game reads the player data at +0x1A68 from (code at 0x67030-0x67080). Guest
+ * thread only (the pad poll), at most 10 times a second, never during the first level load. */
+extern "C" uint32_t tod_player_object(void)
+{
+    static int only = -1;   /* TOD_DS_PLAYER_ONLY=1 (test): skip the hero chain, use only the get-player call below */
+    if (only < 0) { const char* e = getenv("TOD_DS_PLAYER_ONLY"); only = (e && *e == '1') ? 1 : 0; }
+    uint32_t obj = only ? 0 : tod_hero_object();
+    if (obj && gp(vm_read32(obj + 0x1A68))) return obj;
+    static uint32_t cached; static uint64_t next;
+    const uint64_t now = GetTickCount64();
+    if (now >= next && guest_ok() && g_rsx_engine_frame >= 1200) {
+        next = now + 100;
+        /* func_001E1FA8 is in the module whose TOC is 0x88FF38 (its descriptor at 0x865FA0), not the gameplay TOC that
+         * gcall sets: [TOC+0x559C] is its player table. The TOC save slots below the call's frame get that TOC too, as
+         * for the spawn calls above, for any callee that restores r2 from its frame. */
+        const uint32_t kTocUi = 0x88FF38u;
+        const uint32_t sp = ((uint32_t)g_active_ctx->gpr[1] - 0x1000u) & ~0xFu;
+        for (uint32_t so = 0x40; so <= 0x400; so += 0x10) vm_write64(sp - so + 0x28, kTocUi);
+        const uint32_t o = (uint32_t)tod_gcall_toc(func_001E1FA8, kTocUi, 0, 0);
+        const uint32_t was = cached;
+        cached = (gp(o) && gp(vm_read32(o)) && gp(vm_read32(o + 0x1A68))) ? o : 0;
+        if (cached != was) fprintf(stderr, "[ds] player object %08X -> %08X (the game's get-player, func_001E1FA8)\n", was, cached);
+    }
+    if (cached && !(gp(vm_read32(cached)) && gp(vm_read32(cached + 0x1A68)))) cached = 0;   /* freed with its level */
+    return cached;
 }
 
 /* combat_log.cpp (10/11): a guest call on this thread, and the hero's entity (0 = none). */
@@ -2004,6 +2036,46 @@ extern "C" int tod_cheat_state(int id)
 }
 
 /* Called by host_input() on every pad poll (guest thread, inside cellPadGetData). */
+/* RACiT 12/11 (owner: "cutscenes need to be skippable in the same sense as they are in RACiT"): one START press
+ * skips the in-engine cinematic that is playing. ToD has no abort option to force as A Crack in Time has (opts+0x61),
+ * so this jumps the cinematic player's clock to its last frame and the game ends the scene its own way.
+ * The player: T = [0x88B0EC] (flag T+0x74 = 1 while a cinematic plays), P = [0x8A6EF8] with the scene time at
+ * P+0x10/+0x14/+0x18 (seconds) and its animation at [P+0x30] (+0xC = frames at 30 per second). Probe 12/11
+ * (l00_s001_rcin_rt): 99 frames, the time ran 0 -> 3.28 s and the flag went to 0. A press from before the scene
+ * does not count. TOD_CINE_SKIP=0 turns it off. Returns 1 while a skip is being applied (START is kept from the game). */
+extern "C" int tod_cine_skip_poll(int start_down)
+{
+    static int off = -1;
+    if (off < 0) { const char* e = getenv("TOD_CINE_SKIP"); off = (e && *e == '0') ? 1 : 0; }
+    if (off) return 0;
+    static int armed = 0, push = 0;
+    const uint32_t T = vm_read32(0x88B0ECu);
+    const bool playing = gp(T) && vm_read32(T + 0x74) == 1;
+    if (!playing) {
+        if (push) fprintf(stderr, "[cine-skip] scene ended%c", 10);
+        armed = 0; push = 0; return 0;
+    }
+    static float test_at = -2.0f;   /* TOD_CINE_SKIP_AT=<s>: hands-off test, a press once the scene time passes s */
+    if (test_at < -1.0f) { const char* e = getenv("TOD_CINE_SKIP_AT"); test_at = e ? (float)atof(e) : -1.0f; }
+    if (test_at >= 0.0f && !push) { const uint32_t P0 = vm_read32(0x8A6EF8u); armed = 1; start_down = gp(P0) && rf(P0 + 0x10) > test_at; }
+    if (!start_down) { armed = 1; if (!push) return 0; }
+    else if (armed && !push) {
+        push = 1;
+        const uint32_t P = vm_read32(0x8A6EF8u), d = gp(P) ? vm_read32(P + 0x30) : 0;
+        fprintf(stderr, "[cine-skip] START pressed: time %.3f of %d frames -> last frame%c", gp(P) ? rf(P + 0x10) : -1.0f, gp(d) ? (int)vm_read32(d + 0xC) : -1, 10);
+    }
+    if (!push) return 0;
+    if (push++ < 90) {   /* a few frames in a row: the game thread adds its step to the time between our writes */
+        const uint32_t P = vm_read32(0x8A6EF8u), d = gp(P) ? vm_read32(P + 0x30) : 0;
+        const int frames = gp(d) ? (int)vm_read32(d + 0xC) : 0;
+        if (frames > 1 && frames < 200000) {
+            const float e = (float)(frames - 1) / 30.0f;
+            if (rf(P + 0x10) < e && rf(P + 0x10) > 0.0f) { wf(P + 0x10, e); wf(P + 0x14, e); wf(P + 0x18, e); }
+        }
+    }
+    return 1;
+}
+
 extern "C" void tod_cheat_poll(int focused)
 {
     if (!s_on.load(std::memory_order_relaxed)) return;
@@ -2023,6 +2095,17 @@ extern "C" void tod_cheat_poll(int focused)
     read_file(t);
     read_inbox(t);
 
+    if (getenv("TOD_CINE_WATCH")) {   /* RACiT 12/11 (cutscene skip probe): the cinematic player's state while one plays, twice a second */
+        static double nw = 0; static int lines = 0; static uint32_t lf = 0;
+        const uint32_t f = vm_read32(0x101B88E0u + 0x74u);
+        if ((f || f != lf) && t >= nw && lines < 400) {
+            nw = t + 0.5; lines++; lf = f;
+            fprintf(stderr, "[cine-watch] t=%.1f flag=%u T:", t, f);
+            for (uint32_t k = 0; k < 0x100; k += 4) fprintf(stderr, " %08X", vm_read32(0x101B88E0u + k));
+            fprintf(stderr, "%c", 10);
+            cine_dump("watch", -1);
+        }
+    }
     if (!hero_handle()) scan_hero(t);
     const uint32_t h = hero_handle();
     static uint32_t lh = 0; static double hero_since = 0;

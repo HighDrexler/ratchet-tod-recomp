@@ -10,5 +10,10 @@
  *                     user-name placeholder, which Discord would reject). */
 #pragma once
 
-#define TOD_DISCORD_APP_ID "1566836486777606384"
+/* RACiT (2026-12-11): this tod.exe is RACiT's build, started from the RACiT launcher beside A Crack in Time and Into the
+ * Nexus, so it shows under RACiT's application as they do -- "Playing RACiT", "Tools of Destruction: Cobalia" -- with
+ * TeRo17's recompilation named in the picture's caption and the button (discord_rpc.cpp set_activity). RACiT's
+ * application has art for A Crack in Time only: "ratchet" is the picture. TeRo17's own application ("Tools of
+ * Destruction Recompiled", no art): TOD_DISCORD_APP_ID=1566836486777606384 (debug environment). */
+#define TOD_DISCORD_APP_ID "1564760311637213254"   /* RACiT */
 #define TOD_REPO_URL "https://github.com/Re-TeRo17/ratchet-tod-recomp"

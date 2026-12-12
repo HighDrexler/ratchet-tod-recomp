@@ -23,11 +23,13 @@
  *               | ps3 (the game's own art) | ps4 | ps5 | xbox | switch | keyboard
  *   TOD_PROMPTS_CYCLE=<seconds>  step through every set, to look at them
  *
- * Not done (TODO): the HUD's own sprites in hud.tp (records 98 = L1, 103..106 =
- * circle/cross/square/triangle, 187 = R1; 48x44 / 32x32 DXT5 sprites, not
- * glyphs of this atlas) and the pad pictures (hud.tp records 99..102, 175).
- * They need their own hashes and a second atlas drawn at their sizes.
+ * RACiT 12/11: the HUD's own button sprites too (hud.tp records 98 = L1 and
+ * 187 = R1, 48x44; 103..106 = circle/cross/square/triangle, 64x64), each
+ * recognised by its own hash and drawn from the same set's atlas cell (see
+ * kHud below). Not done: the pad pictures (hud.tp records 99..102 and 175, a
+ * DualShock 3 for the motion minigames).
  */
+#include <algorithm>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -216,6 +218,32 @@ std::string keys_signature()
     return sig;
 }
 std::string s_kb_sig;                      /* what s_texels[kKeyboard] was made with; under s_mu */
+
+/* RACiT: the prompts follow the shoulder swaps, as in A Crack in Time's DualSense Plus ("Fire on R2 with prompts to
+ * match"). Bit 0: the game's R1 is on the right trigger -- a DualSense with the DualSense Plus mod and TOD_DS_FIRE_R2
+ * on, or TOD_PAD_SWAP_R1R2=1 (any pad); bit 1: TOD_PAD_SWAP_L1L2=1. The R1 / R2 (L1 / L2) cells of the atlas trade
+ * places, so the game's "R1" shows the trigger. The keyboard set is not swapped (its keys are bound per button), nor the
+ * PS3 set (the game's own atlas). */
+int s_swap;                                /* what every s_texels was made with; under s_mu */
+int swap_state()
+{
+    const char* r = getenv("TOD_PAD_SWAP_R1R2");
+    const char* l = getenv("TOD_PAD_SWAP_L1L2");
+    const char* f = getenv("TOD_DS_FIRE_R2");
+    const bool ds_r2 = cellPad_host_ds_present(0) && !(f && f[0] == '0');
+    return ((r && r[0] == '1') || ds_r2 ? 1 : 0) | (l && l[0] == '1' ? 2 : 0);
+}
+void swap_cells(std::vector<uint8_t>& m, int sw)
+{
+    static const struct { uint32_t ax, bx, y, w, h; } P[2] = { { 116, 172, 4, 52, 31 }, { 4, 60, 4, 52, 31 } };   /* cap_rect */
+    const uint32_t Z = kMasterScale, mw = kAtlasW * kMasterScale;
+    for (int k = 0; k < 2; k++) {
+        if (!(sw & (1 << k))) continue;
+        for (uint32_t y = P[k].y * Z; y < (P[k].y + P[k].h) * Z; y++)
+            std::swap_ranges(m.begin() + ((size_t)y * mw + P[k].ax * Z) * 4, m.begin() + ((size_t)y * mw + (P[k].ax + P[k].w) * Z) * 4,
+                             m.begin() + ((size_t)y * mw + P[k].bx * Z) * 4);
+    }
+}
 std::vector<std::vector<uint8_t>> s_retired;   /* atlases replaced after a rebinding: kept (the renderer may still read one) */
 
 void apply_keys(std::vector<uint8_t>& m, const std::string& sig)
@@ -312,6 +340,7 @@ const std::vector<uint8_t>* texels(int set, uint32_t scale)
     }
     std::vector<uint8_t> km;   /* issue #21: the keyboard master with the rebound keys written on */
     if (set == kKeyboard) { const std::string sig = keys_signature(); if (!sig.empty()) { km = m; apply_keys(km, sig); } s_kb_sig = sig; }
+    else if (s_swap) { km = m; swap_cells(km, s_swap); }   /* RACiT: the shoulder swaps */
     const std::vector<uint8_t>& src_m = km.empty() ? m : km;
     const uint32_t f = kMasterScale >> slot;   /* master texels per texel, each way */
     const uint32_t w = kAtlasW * kMasterScale / f, h = kAtlasH * kMasterScale / f, mw = kAtlasW * kMasterScale;
@@ -339,12 +368,113 @@ const std::vector<uint8_t>* texels(int set, uint32_t scale)
     return &out;
 }
 
+/* RACiT 12/11: the HUD's own button sprites (/processed/texpacks/hud.tp, global_cached.psarc entries 38/39): the L1 and
+ * R1 tabs (records 98 and 187: 48x44, DXT5, one level) and the four round face buttons (103..106: 64x64, DXT5, mips),
+ * each recognised by the FNV-1a 64 of its first mip (taken from the disc's hud.tp at 0x80 + the record's offset) and
+ * drawn from the same set's atlas cell, fitted into the sprite. The PS4 and PS5 sets keep the game's round buttons (the
+ * same four symbols) and redraw a tab only when a shoulder swap puts another button there ("our extended controller
+ * support / button prompts in respective areas of the game", owner, 11/12). */
+struct HudSprite { uint64_t hash; uint32_t w, h, gx, gy, gw, gh; int face; int swap_bit; const char* what; };
+const HudSprite kHud[] = {
+    { 0x59BAED1F31EC4637ull, 48, 44,   4,   4, 52, 31, 0, 2, "L1" },         /* record 98,  atlas U+E007 */
+    { 0x3804A4D5F4AF795Full, 48, 44, 116,   4, 52, 31, 0, 1, "R1" },         /* record 187, atlas U+E00B */
+    { 0x1B78B72429BFE12Cull, 64, 64, 116,  91, 52, 52, 1, 0, "circle" },     /* record 103, atlas U+E001 */
+    { 0xA307CACE167BEA0Aull, 64, 64,   4, 147, 52, 52, 1, 0, "cross" },      /* record 104, atlas U+E003 */
+    { 0x137760311876CC58ull, 64, 64, 172,  91, 52, 52, 1, 0, "square" },     /* record 105, atlas U+E002 */
+    { 0x99EB8AF8FAAD93CEull, 64, 64,  60, 147, 52, 52, 1, 0, "triangle" },   /* record 106, atlas U+E004 */
+};
+const int kHudN = (int)(sizeof kHud / sizeof kHud[0]);
+std::vector<uint8_t> s_hud[kSets][kHudN][3];   /* guest A8R8G8B8 at 1x/2x/4x the sprite; under s_mu, retired, never freed in use */
+void retire_hud(int set)
+{
+    for (int i = 0; i < kHudN; i++)
+        for (auto& t : s_hud[set][i]) if (!t.empty()) { s_retired.push_back(std::move(t)); t.clear(); }
+}
+/* The set's master as its atlas is drawn (the keyboard's rebound keys, the shoulder swaps), into `km` when it differs. */
+const std::vector<uint8_t>& master_as_drawn(int set, std::vector<uint8_t>& km)
+{
+    const std::vector<uint8_t>& m = s_master[set];
+    if (set == kKeyboard) { if (!s_kb_sig.empty()) { km = m; apply_keys(km, s_kb_sig); } }
+    else if (s_swap) { km = m; swap_cells(km, s_swap); }
+    return km.empty() ? m : km;
+}
+/* One sprite of `set` at `scale`, as guest A8R8G8B8 (A,R,G,B bytes): the atlas cell fitted into the sprite with a 4%
+ * margin, each texel an alpha-weighted average of up to 4x4 bilinear taps of the master. Under s_mu. */
+const std::vector<uint8_t>* hud_texels(int set, int k, uint32_t scale)
+{
+    const int slot = scale >= 4 ? 2 : scale >= 2 ? 1 : 0;
+    std::vector<uint8_t>& out = s_hud[set][k][slot];
+    if (!out.empty()) return &out;
+    if (!texels(set, 1)) return nullptr;   /* decodes the master (and keeps s_kb_sig current) */
+    std::vector<uint8_t> km;
+    const std::vector<uint8_t>& M = master_as_drawn(set, km);
+    const HudSprite& S = kHud[k];
+    const int mw = (int)(kAtlasW * kMasterScale), Z = (int)kMasterScale;
+    const float gx = (float)(S.gx * Z), gy = (float)(S.gy * Z), gw = (float)(S.gw * Z), gh = (float)(S.gh * Z);
+    const uint32_t s1 = 1u << slot, tw = S.w * s1, th = S.h * s1;
+    const float fit = (std::min)(tw * 0.92f / gw, th * 0.92f / gh);   /* target texels per master texel */
+    const float ox = (tw - gw * fit) / 2, oy = (th - gh * fit) / 2;
+    const int n = (std::max)(1, (std::min)(4, (int)ceilf(1.0f / fit)));
+    auto tap = [&](float u, float v, float* acc) {   /* bilinear, premultiplied, inside the cell only */
+        u -= 0.5f; v -= 0.5f;
+        const int x0 = (int)floorf(u), y0 = (int)floorf(v);
+        const float fx = u - x0, fy = v - y0;
+        for (int j = 0; j < 2; j++)
+            for (int i = 0; i < 2; i++) {
+                const int X = x0 + i, Y = y0 + j;
+                const float wgt = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+                if (X < (int)gx || Y < (int)gy || X >= (int)(gx + gw) || Y >= (int)(gy + gh) || wgt <= 0) continue;
+                const uint8_t* p = &M[((size_t)Y * mw + X) * 4];
+                const float a = p[3] * wgt;
+                acc[0] += a; acc[1] += p[0] * a; acc[2] += p[1] * a; acc[3] += p[2] * a;
+            }
+    };
+    out.assign((size_t)tw * th * 4, 0);
+    for (uint32_t y = 0; y < th; y++)
+        for (uint32_t x = 0; x < tw; x++) {
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++)
+                    tap(gx + (x + (i + 0.5f) / n - ox) / fit, gy + (y + (j + 0.5f) / n - oy) / fit, acc);
+            uint8_t* d = &out[((size_t)y * tw + x) * 4];
+            const float a = acc[0] / (n * n);
+            d[0] = (uint8_t)(std::min)(255.0f, a + 0.5f);
+            if (acc[0] > 0) { d[1] = (uint8_t)(acc[1] / acc[0] + 0.5f); d[2] = (uint8_t)(acc[2] / acc[0] + 0.5f); d[3] = (uint8_t)(acc[3] / acc[0] + 0.5f); }
+        }
+    static int said[kSets][kHudN];
+    if (!said[set][k]++) fprintf(stderr, "[prompts] HUD sprite %s drawn as %s (%ux%u)\n", S.what, kSet[set].name, tw, th);
+    return &out;
+}
+int hud_standin(int set, uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* bytes, uint32_t span, rsx_texture_standin* out)
+{
+    if ((fmt & 0x9Fu) != 0x88u || !((w == 48 && h == 44) || (w == 64 && h == 64))) return 0;
+    const uint32_t mip0 = ((w + 3) / 4) * ((h + 3) / 4) * 16;
+    if (span < mip0) return 0;
+    const uint64_t hsh = fnv1a64(bytes, mip0);
+    int k = -1;
+    for (int i = 0; i < kHudN; i++) if (kHud[i].hash == hsh && kHud[i].w == w && kHud[i].h == h) k = i;
+    if (k < 0) return 0;
+    const uint32_t scale = (uint32_t)s_scale.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(s_mu);
+    if ((set == kPs4 || set == kPs5) && (kHud[k].face || !(s_swap & kHud[k].swap_bit))) return 0;   /* the game's own art is right */
+    const std::vector<uint8_t>* t = hud_texels(set, k, scale);
+    if (!t) return 0;
+    out->bytes = t->data();
+    out->fmt = 0x85u | 0x20u;   /* CELL_GCM_TEXTURE_A8R8G8B8, linear rows */
+    out->w = w * scale;
+    out->h = h * scale;
+    out->levels = 1;
+    out->pitch = out->w * 4;
+    return 1;
+}
+
 int standin(void*, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* bytes, uint32_t span,
             rsx_texture_standin* out)
 {
     (void)levels;
     const int set = s_set.load(std::memory_order_relaxed);
     if (set == kOriginal) return 0;
+    if (hud_standin(set, fmt, w, h, bytes, span, out)) return 1;
     if (w != kAtlasW || h != kAtlasH || span < kMip0Bytes || (fmt & 0x9Fu) != 0x88u) return 0;
     if (fnv1a64(bytes, kMip0Bytes) != kAtlasHash) return 0;
     const uint32_t scale = (uint32_t)s_scale.load(std::memory_order_relaxed);
@@ -398,8 +528,23 @@ void poll_once(uint64_t seconds)
         { std::lock_guard<std::mutex> lk(s_mu);
           if (sig != s_kb_sig && !(s_texels[kKeyboard][0].empty() && s_texels[kKeyboard][1].empty() && s_texels[kKeyboard][2].empty())) {
               for (auto& t : s_texels[kKeyboard]) if (!t.empty()) { s_retired.push_back(std::move(t)); t.clear(); }
+              retire_hud(kKeyboard);
               s_kb_sig = sig; changed = true; } }
         if (changed && set == s_set.load() && scale == s_scale.load()) { rsx_draw_engine_texture_standins_changed(); return; }
+    }
+    {   /* RACiT: a shoulder swap turned on or off (the F1 page, a DualSense plugged in) rebuilds every set */
+        const int sw = swap_state();
+        bool changed = false;
+        { std::lock_guard<std::mutex> lk(s_mu);
+          if (sw != s_swap) {
+              for (int k = 0; k < kSets; k++)
+                  if (k != kKeyboard) { for (auto& t : s_texels[k]) if (!t.empty()) { s_retired.push_back(std::move(t)); t.clear(); }
+                                        retire_hud(k); }
+              s_swap = sw; changed = true; } }
+        if (changed) {
+            fprintf(stderr, "[prompts] R1/R2 prompts %s, L1/L2 %s\n", sw & 1 ? "swapped" : "as the game", sw & 2 ? "swapped" : "as the game");
+            if (set == s_set.load() && scale == s_scale.load()) { rsx_draw_engine_texture_standins_changed(); return; }
+        }
     }
     if (set == s_set.load() && scale == s_scale.load()) return;
     const bool said = set != s_set.load();

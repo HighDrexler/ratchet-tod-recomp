@@ -3,13 +3,13 @@
  *
  * Ratchet & Clank ToD streams its packed/game/game.psarc chunks through Sony's
  * Edge zlib SPU task (edgezlib_inflate_task, the only SPU ELF in the EBOOT).
- * The PPU side is edgeZlibAddInflateQueueElement (EBOOT 0x7E3D20, called from
- * 0x616C3C for inflate and 0x61724C for copy), which pushes a 32-byte request
+ * The PPU side is edgeZlibAddInflateQueueElement (EBOOT 0x7E3FA0, called from
+ * 0x616EBC for inflate and 0x6174CC for copy), which pushes a 32-byte request
  * on an LFQueue with _cellSpursLFQueuePushBody (its only caller: the `bl` at
- * 0x7E3DE0, so the push returns to lr = 0x7E3DE4). We do the task's work in the
+ * 0x7E4060, so the push returns to lr = 0x7E4064). We do the task's work in the
  * push itself and never queue anything.
  *
- * Request (big-endian words, built at r1+0x70 of the 0x7E3D20 frame, read by the
+ * Request (big-endian words, built at r1+0x70 of the 0x7E3FA0 frame, read by the
  * task's loop at LS 0x31C8..0x34FC):
  *   +00 compressed EA          +04 output EA
  *   +08 compressed bytes       +0C output bytes       (copy: equal)
@@ -50,7 +50,7 @@ extern uint8_t* vm_base;
 
 namespace {
 
-constexpr uint32_t kPushCallerLr = 0x007E3DE4;   /* return address of the bl at 0x7E3DE0 */
+constexpr uint32_t kPushCallerLr = 0x007E4064;   /* return address of the bl at 0x7E4060 */
 
 std::atomic<unsigned long long> s_n, s_fail, s_bytes_in, s_bytes_out;
 std::mutex s_counter_mtx;

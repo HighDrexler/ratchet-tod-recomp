@@ -5,7 +5,7 @@
  *
  *   mods\PS3_GAME\USRDIR\packed\game\game.psarc   replaces  game\disc\PS3_GAME\USRDIR\packed\game\game.psarc
  *   mods\USRDIR\packed\game\game.psarc            the same (PS3_GAME is optional)
- *   mods\game\BCES00052\USRDIR\...                replaces  game\disc\game\BCES00052\USRDIR\...
+ *   mods\game\BCUS98127\USRDIR\...                replaces  game\disc\game\BCUS98127\USRDIR\...
  *
  * The lookup itself lives in the runtime (ps3recomp runtime/syscalls/sys_fs.c:
  * ps3_mods_init / ps3_mods_resolve, hooked into cellFs and the sys_fs syscalls,

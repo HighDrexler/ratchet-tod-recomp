@@ -13,9 +13,9 @@
 
 namespace todsetup {
 
-const char* const kEbootElfSha256 = "cd2c37351e840fb31810f1be5fe9d7d03860d2c1d9b621f8ee55cdf67a8889ba";
-const char* const kEbootBinSha256 = "209adbf717391bd223941993526895f0e03bb5f98436cd67eef92f593c08f7dd";
-const char* const kTitleId = "BCES00052";
+const char* const kEbootElfSha256 = "0ee9a8414c8fc182bc19fa2a523e6d050d0be76138b3733ae515798d77d2468c";
+const char* const kEbootBinSha256 = "91e37dadc89556880f1708176e2828cbdb0a156cf32427c0b3877783a362f461";
+const char* const kTitleId = "BCUS98127";
 const char* const kAppVer = "01.00";
 
 static std::string utf8_generic(const fs::path& p)
@@ -329,12 +329,12 @@ bool open_disc(const fs::path& source, Disc* disc, std::string* err)
             disc->source = source.parent_path();
     }
     const bool encrypted_hint = disc->is_iso && iso_has_region_table(disc->source);
-    /* 1.01: most reports of this were images decrypted with another release's key (the US disc's key on the
-     * European disc): the result looks just like a still-encrypted image, so the message names both. */
+    /* 1.01: most reports of this were images decrypted with another release's key: the result looks just
+     * like a still-encrypted image, so the message names both. (RACiT: this build is the US disc's.) */
     static const char* const kEncMsg =
         "this disc image is still disc-encrypted, or it was decrypted with the wrong key. The installer needs an "
-        "image decrypted with the key of the EUROPEAN disc BCES00052 (the key of another release, such as the US "
-        "disc BCUS-98127, does not work). Decrypt the original image again (for example with PS3 Disc Dumper or "
+        "image decrypted with the key of the US disc BCUS98127 (the key of another release, such as the European "
+        "disc BCES-00052, does not work). Decrypt the original image again (for example with PS3 Disc Dumper or "
         "ps3dec), or point the installer at the folder that holds PS3_GAME.";
     if (!(disc->is_iso ? list_iso(disc->source, &disc->files, err) : list_folder(disc->source, &disc->files, err)))
         return false;
@@ -383,7 +383,7 @@ bool open_disc(const fs::path& source, Disc* disc, std::string* err)
         return false;
     }
     if (tid != kTitleId) {
-        *err = "this is " + tid + ", not Ratchet & Clank: Tools of Destruction (Europe) " + kTitleId + ". Only that release is supported.";
+        *err = "this is " + tid + ", not Ratchet & Clank Future: Tools of Destruction (USA) " + kTitleId + ". Only that release is supported.";
         return false;
     }
     if (ver != kAppVer) {
@@ -405,9 +405,9 @@ bool open_disc(const fs::path& source, Disc* disc, std::string* err)
         *err = disc->is_iso
                    ? "this disc image's EBOOT.BIN does not match the supported release. If the image came "
                      "straight from a disc drive it is still disc-encrypted, or it was decrypted with the key of "
-                     "another release: decrypt it with the key of the European disc BCES00052 "
+                     "another release: decrypt it with the key of the US disc BCUS98127 "
                      "(for example with PS3 Disc Dumper)."
-                   : "this folder's EBOOT.BIN does not match the supported release (BCES00052 v01.00).";
+                   : "this folder's EBOOT.BIN does not match the supported release (BCUS98127, EBOOT v01.00).";
         return false;
     }
     return true;

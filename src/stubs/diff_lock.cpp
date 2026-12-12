@@ -2,13 +2,13 @@
  * diff_lock.cpp (16/11) -- TOD_DIFF_LOCK: hold the game's dynamic difficulty at the TOD_DIFFICULTY level.
  *
  * The game keeps a difficulty struct S = [r2-0xEA8] (0x101E8D70 seen) and a tuning table T = [r2-0xEA0]+0x10000.
- * func_002CDDA8 rebuilds the multipliers from the rating r = max(0, S+0 + S+4): ratio = (r - T.FA8 centre) / T.FA8,
+ * func_002CDDD8 rebuilds the multipliers from the rating r = max(0, S+0 + S+4): ratio = (r - T.FA8 centre) / T.FA8,
  * S+8 = pow(T.FB8, ratio) (hero damage), S+0xC = pow(T.FBC, ratio) (enemy damage), S+0x10, S+0x14 the same with T.FC0/FC4,
  * S+0x18 a clamped linear term, S+0x50 = 1 (wiki 31_modello_di_ratchet, "Difficolta' dinamica").
- * S+0 comes from the play clock (func_002CE21C), S+4 from the TrapDoor result (func_002CE5F0).
+ * S+0 comes from the play clock (func_002CE24C), S+4 from the TrapDoor result (func_002CE620).
  *
- * tools/combat_log_ppu_patch.cmake (tod_lift_rename) renames the lifted definition to func_002CDDA8_lifted; this file
- * provides func_002CDDA8. With TOD_DIFF_LOCK=1 it puts the centre rating in S+0 and 0 in S+4 for the call only, so the
+ * tools/combat_log_ppu_patch.cmake (tod_lift_rename) renames the lifted definition to func_002CDDD8_lifted; this file
+ * provides func_002CDDD8. With TOD_DIFF_LOCK=1 it puts the centre rating in S+0 and 0 in S+4 for the call only, so the
  * game itself computes its medium multipliers (ratio 0), then puts the real inputs back: the clock keeps running and
  * turning the lock off returns the real value at the next call.
  *
@@ -16,7 +16,7 @@
  * input is still to fix), 0 = the game's own dynamic difficulty. TOD_DIFFICULTY (1.3.0: a 5-step slider in GAME
  * OPTIONS, medium in the middle) picks the locked rating: story 0, easy 2.5, medium 5 (unset), hard 7.5, extreme 10,
  * i.e. enemy damage x0.5 .. x2 and hero damage x2 .. x0.5 with the stock difficulty.csv. TOD_DIFF_LOG=1 logs "[diff]" when the unlocked rating or multipliers change.
- * Read every 30 frames by the func_002CE5F0 wrapper below, which rebuilds the multipliers at once on a change, so the
+ * Read every 30 frames by the func_002CE620 wrapper below, which rebuilds the multipliers at once on a change, so the
  * GAME OPTIONS row / tod.ini / the F1 page change it live (applied when the game runs again after the pause menu).
  */
 #include "ppu_recomp.h"
@@ -30,8 +30,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-void func_002CDDA8_lifted(ppu_context* ctx);
-void func_002CE5F0_lifted(ppu_context* ctx);
+void func_002CDDD8_lifted(ppu_context* ctx);
+void func_002CE620_lifted(ppu_context* ctx);
 
 static float rdf(uint32_t a)
 {
@@ -74,11 +74,11 @@ static bool read_env()
     return changed;
 }
 
-/* func_002CE5F0 runs every frame but calls func_002CDDA8 only when its inputs move, so a change made in the menu would wait
+/* func_002CE620 runs every frame but calls func_002CDDD8 only when its inputs move, so a change made in the menu would wait
  * for the game's next rebuild. Every 30 frames the settings are read again; on a change the multipliers are rebuilt here at
  * once (a change applies without a restart). The call is made at this function's entry with a copy of
- * the context, which is put back afterwards: func_002CDDA8 only reads its globals through r2 and keeps below r1. */
-void func_002CE5F0(ppu_context* ctx)
+ * the context, which is put back afterwards: func_002CDDD8 only reads its globals through r2 and keeps below r1. */
+void func_002CE620(ppu_context* ctx)
 {
     static int n = 0;
     static bool first = true;
@@ -87,15 +87,15 @@ void func_002CE5F0(ppu_context* ctx)
         const bool changed = read_env();
         if (changed && !first) {
             ppu_context saved = *ctx;
-            func_002CDDA8(ctx);
+            func_002CDDD8(ctx);
             *ctx = saved;
         }
         first = false;
     }
-    func_002CE5F0_lifted(ctx);
+    func_002CE620_lifted(ctx);
 }
 
-void func_002CDDA8(ppu_context* ctx)
+void func_002CDDD8(ppu_context* ctx)
 {
     static bool init = false;
     static float last_r = -1.f, last_h = -1.f, last_e = -1.f;
@@ -108,7 +108,7 @@ void func_002CDDA8(ppu_context* ctx)
     const uint32_t t = vm_read32(r2 - 0xEA0) + 0x10000;
     const bool ok = s >= 0x10000 && s < 0x40000000u && t >= 0x10000 && t < 0x40000000u;
     if (!ok) {
-        func_002CDDA8_lifted(ctx);
+        func_002CDDD8_lifted(ctx);
         return;
     }
     const float in0 = rdf(s + 0), in4 = rdf(s + 4);
@@ -128,12 +128,12 @@ void func_002CDDA8(ppu_context* ctx)
         }
     }
     if (!lock) {
-        func_002CDDA8_lifted(ctx);
+        func_002CDDD8_lifted(ctx);
         return;
     }
     wrf(s + 0, rdf(t + 0xFA8) * level); // centre x level: ratio (r - c) / c = level - 1, from -1 (story) to +1 (extreme)
     wrf(s + 4, 0.f);
-    func_002CDDA8_lifted(ctx);
+    func_002CDDD8_lifted(ctx);
     wrf(s + 0, in0);
     wrf(s + 4, in4);
 }

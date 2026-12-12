@@ -1,7 +1,7 @@
 /*
  * tod_zurkon.cpp (11/11, user) -- game option "Mr. Zurkon as a weapon" (TOD_ZURKON_WEAPON=1, OPZIONI DI GIOCO row).
  *
- * Mr. Zurkon (WPN 16) is a device: its type descriptor (func_00462F38(16)) has [+0x18] & 3 == 2 and its data block
+ * Mr. Zurkon (WPN 16) is a device: its type descriptor (func_00463190(16)) has [+0x18] & 3 == 2 and its data block
  * ([desc+0x48], 14 per-level tables of 0x50 bytes, entry n = level n) has one level ([blk+0x460] = 0). With the option on,
  * tod_zurkon_poll (every pad poll, guest thread, see tod_dualsense.cpp) makes it a weapon, as the test cheats wflags / wlevels /
  * wset did (WIKI 30 "LIVELLI DELLE ARMI"):
@@ -9,8 +9,8 @@
  *   - levels 1..4 filled from level 0: damage (+0x000) x1.15 per level like the grenade / Predator (the game changes only
  *     damage with the level; ammo and the rest stay), XP thresholds (+0x230) of the Combuster / grenade, [blk+0x460] = 4;
  *   - model ids +0x04 / +0x0C = 0x4B (the robot; 0x4A is the egg): the upgrade screen shows the robot (animation 7, see
- *     combat_log.cpp func_00492E68);
- *   - the shop price: the item vendor's get_item_cost (func_002D2028) reads [blk+0x6AC] for a device and [blk+0x6A8] for a
+ *     combat_log.cpp func_004930C0);
+ *   - the shop price: the item vendor's get_item_cost (func_002D2058) reads [blk+0x6AC] for a device and [blk+0x6A8] for a
  *     weapon (0 for Zurkon): +0x6A8 gets the device price.
  * Checked once a second (the descriptor is looked up again each time), so whatever reloads it is caught. With the option off
  * again the saved original words are written back (the filled table entries stay: unused with one level). The menus (ARMI /
@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-void func_00462F38(ppu_context* ctx);
+void func_00463190(ppu_context* ctx);
 extern "C" uint64_t tod_gcall(void (*fn)(ppu_context*), uint64_t a0, uint64_t a1);   /* tod_cheat.cpp */
 extern "C" uint32_t tod_hero_entity(void);                                           /* tod_cheat.cpp */
 extern "C" int tod_guest_ok(void);                                                   /* tod_cheat.cpp */
@@ -98,7 +98,7 @@ extern "C" void tod_zurkon_poll(void)
     const int on = option_on();
     if (!on && !s_applied) return;
     if (!tod_guest_ok() || !tod_hero_entity()) return;
-    const uint32_t d = (uint32_t)tod_gcall(func_00462F38, kZurkon, 0);
+    const uint32_t d = (uint32_t)tod_gcall(func_00463190, kZurkon, 0);
     if (!gp(d)) return;
     const uint32_t b = vm_read32(d + 0x48);
     if (!gp(b)) return;

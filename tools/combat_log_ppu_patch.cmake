@@ -2,17 +2,17 @@
 #
 #   combat_log_ppu_patch(<ppu_recomp_000.cpp in> <patched output file> <out var>)
 #
-# Renames the definition `void func_000BAE18(ppu_context* ctx) {` (r3 = target entity, r4 = damage record) to
-# func_000BAE18_lifted; src/stubs/combat_log.cpp provides func_000BAE18 (reads the target's health before and after).
-# Callers, the function table and trampolines keep calling func_000BAE18. Rewritten only when the content changes.
+# Renames the definition `void func_000BAE48(ppu_context* ctx) {` (r3 = target entity, r4 = damage record) to
+# func_000BAE48_lifted; src/stubs/combat_log.cpp provides func_000BAE48 (reads the target's health before and after).
+# Callers, the function table and trampolines keep calling func_000BAE48. Rewritten only when the content changes.
 function(combat_log_ppu_patch orig outc outvar)
     file(READ "${orig}" txt)
-    set(def "void func_000BAE18(ppu_context* ctx) {\n")
+    set(def "void func_000BAE48(ppu_context* ctx) {\n")
     string(FIND "${txt}" "${def}" dpos)
     if(dpos LESS 0)
-        message(FATAL_ERROR "combat_log_ppu_patch: ${orig}: definition of func_000BAE18 not found")
+        message(FATAL_ERROR "combat_log_ppu_patch: ${orig}: definition of func_000BAE48 not found")
     endif()
-    string(REPLACE "${def}" "void func_000BAE18_lifted(ppu_context* ctx) {\n" txt "${txt}")
+    string(REPLACE "${def}" "void func_000BAE48_lifted(ppu_context* ctx) {\n" txt "${txt}")
     get_filename_component(outdir "${outc}" DIRECTORY)
     file(MAKE_DIRECTORY "${outdir}")
     set(old "")

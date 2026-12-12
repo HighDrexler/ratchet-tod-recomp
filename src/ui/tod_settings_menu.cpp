@@ -20,7 +20,7 @@
  * The engine registers its Lua natives by fixed tables (EBOOT 0x889524.. for the pause / in-game scenes, 0x8A2B88.. for the
  * frontend), so no new name can be added without a re-lift, and the page only sees the natives of ITS table (probe of
  * 05/11, in the frontend: get_button_layout = nil, is_rumble_on = function). is_rumble_on is a native the Options page
- * never calls and that sits in both tables (guest code 0x0002C848 pause/in-game, 0x0039CA10 frontend), so BOTH are
+ * never calls and that sits in both tables (guest code 0x0002C878 pause/in-game, 0x0039CC40 frontend), so BOTH are
  * re-pointed at host code with ppu_register_function (the VM reaches a native through its OPD -> code address -> the
  * registry). The patched script aliases it as self.pcopt and calls it ONLY through pcall.
  *
@@ -67,11 +67,11 @@ void func_000141B0(ppu_context* ctx);   /* tolua_pushnumber(L, f1) */
 extern "C" void (*volatile g_cellPad_filter)(uint16_t* button);   /* cellPad.c (alert10) */
 extern "C" void tod_exit_open(void);   /* src/ui/tod_overlay.cpp: "Quit the game?" box (alert10) */
 extern "C" void tod_restart_open(void);   /* src/ui/tod_overlay.cpp: "Restart the game to apply the changes?" (alert10) */
-void func_0039D400(ppu_context* ctx);   /* native save_load_is_interface_displayed (frontend table, every frame; alert10) */
-void func_0002B960(ppu_context* ctx);   /* the same native in the pause / in-game table (10/11: pause hints) */
-void func_00033E38(ppu_context* ctx);   /* native is_weapon_available (in-game table; 10/11: TOD_SHOP_ALL_WEAPONS) */
-void func_000337A8(ppu_context* ctx);   /* native purchase_weapon (10/11: diagnostics) */
-void func_00030810(ppu_context* ctx);   /* the native get_current_level (pause / in-game table, EBOOT 0x8894BC -> OPD 0x85A770) */
+void func_0039D630(ppu_context* ctx);   /* native save_load_is_interface_displayed (frontend table, every frame; alert10) */
+void func_0002B990(ppu_context* ctx);   /* the same native in the pause / in-game table (10/11: pause hints) */
+void func_00033E68(ppu_context* ctx);   /* native is_weapon_available (in-game table; 10/11: TOD_SHOP_ALL_WEAPONS) */
+void func_000337D8(ppu_context* ctx);   /* native purchase_weapon (10/11: diagnostics) */
+void func_00030840(ppu_context* ctx);   /* the native get_current_level (pause / in-game table, EBOOT 0x8894BC -> OPD 0x85A770) */
 extern "C" int tod_lua_exec_L(uint32_t L, const char* src, uint32_t arg_tv);   /* src/input/tod_cheat.cpp: loadstring + pcall on that state */
 extern "C" int tod_lua_exec_L_quiet(uint32_t L, const char* src, uint32_t arg_tv);   /* the same, no log line (alert10) */
 extern "C" const char* tod_menu_text(int id);
@@ -89,7 +89,7 @@ namespace {
 #include "tod_menu_text.inc"      /* the texts, one table per language (menu112) */
 #include "tod_menu_chars.inc"     /* kChars: the character set the script's table self.ch repeats */
 
-const uint32_t kBridgeAddr[2] = { 0x0002C848u, 0x0039CA10u };   /* is_rumble_on: pause / in-game table, frontend table */
+const uint32_t kBridgeAddr[2] = { 0x0002C878u, 0x0039CC40u };   /* is_rumble_on: pause / in-game table, frontend table */
 int s_preselect = 0;                         /* TOD_MENU_PRESELECT=1: the page opens on the last row (tests only) */
 uint32_t s_buf;                              /* private guest buffer for strings (unused since menu107: numbers only) */
 
@@ -129,6 +129,11 @@ const HRow kRowTab[] = {
     { "TOD_DS_TRIGGERS", 79, 119, 2, { NULL, "0" },                                      { 2, 1 },            0, 1 },
     { "TOD_DS_TRIGGER_STRENGTH", 80, 120, 4, { NULL, "75", "50", "25" },                 { 43, 44, 45, 46 },  0, 1 },
     { "TOD_DS_FIRE_R2",  81, 121, 2, { NULL, "0" },                                      { 2, 1 },            0, 1 },
+    /* RACiT DualSense Plus (ps3recomp libs/input/cellPad.c, ds_haptics.c); these and the three above show only with the mod on */
+    { "TOD_DS_LIGHT",    96, 136, 2, { NULL, "0" },                                      { 2, 1 },            0, 1 },
+    { "TOD_DS_MOTION",   97, 137, 2, { NULL, "0" },                                      { 2, 1 },            0, 1 },
+    { "TOD_DS_HAPTICS",  98, 138, 2, { NULL, "0" },                                      { 2, 1 },            0, 1 },
+    { "TOD_DS_HAPTIC_STRENGTH", 99, 139, 4, { NULL, "75", "50", "25" },                  { 43, 44, 45, 46 },  0, 1 },
     { "TOD_PAD_SWAP_R1R2", 85, 125, 2, { NULL, "1" },                                    { 1, 2 },            0, 1 },   /* 09/11 issue #26, cellPad.c */
     { "TOD_PAD_SWAP_L1L2", 86, 126, 2, { NULL, "1" },                                    { 1, 2 },            0, 1 },
     { "TOD_ARMOR_LOOK",  82, 122, 2, { NULL, "hidden" },                                 { 47, 48 },          0, 1 },
@@ -149,6 +154,20 @@ const HRow kRowTab[] = {
 };
 const int kRows = (int)(sizeof kRowTab / sizeof kRowTab[0]);
 int s_idx[64];                                /* current choice of each row */
+
+/* RACiT: the rows the page shows. The DualSense rows (keys TOD_DS_*) belong to the DualSense Plus mod (RACACIT_DUALSENSE_PLUS=1,
+ * the RACiT launcher's Settings > Controller, read at start): without it they are left out, as in the launcher. The script's
+ * row numbers (ops 0-4, 6, 11) count these only; everything else here uses kRowTab's numbers. */
+int s_vis[64], s_nvis = -1;
+void build_vis()
+{
+    const char* e = getenv("RACACIT_DUALSENSE_PLUS");
+    const bool ds_plus = e && e[0] == '1';
+    s_nvis = 0;
+    for (int i = 0; i < kRows && i < 64; i++)
+        if (ds_plus || strncmp(kRowTab[i].key, "TOD_DS_", 7)) s_vis[s_nvis++] = i + 1;
+}
+int vis_row(int r) { if (s_nvis < 0) build_vis(); return r >= 1 && r <= s_nvis ? s_vis[r - 1] : 0; }
 int s_idx_open[64];                           /* the choices when the page opened (op 5), for the restart box (op 10) */
 
 int find_choice(const HRow& r, const char* v)
@@ -357,8 +376,8 @@ const char* const kQuitHook =
  * self.movie2[WPN] = the preview movie (WIKI 30 "Griglie ARMI / DISPOSITIVI"). The ARMI cell (4,1) exists and holds -2; the
  * DISPOSITIVI grid has Zurkon at (4,1). The scene object (Layer.weapon.weaponHandler) is a "behavior" userdata: the script's
  * self table is NOT reachable through it (pz1 probe 11/11: weapArray / initWeaps nil there). So the native is_weapon_owned
- * (0x33F10), which ARMI's updateCellData and DISPOSITIVI's changeSelection call as methods, runs this chunk once per script
- * table with the caller's register 0 (self; has_owned_item 0x2F778 for DISPOSITIVI's updateCellData): it wraps initWeaps and onActivate, and each time the host says (op 25) whether
+ * (0x33F40), which ARMI's updateCellData and DISPOSITIVI's changeSelection call as methods, runs this chunk once per script
+ * table with the caller's register 0 (self; has_owned_item 0x2F7A8 for DISPOSITIVI's updateCellData): it wraps initWeaps and onActivate, and each time the host says (op 25) whether
  * the option is on, the cells follow (ARMI 4,1 = Zurkon / -2, DISPOSITIVI 4,1 = -2 / Zurkon). The game's scripts are not
  * changed. Op 26 reports (row 1 = wrapped, val 1 ARMI / 0 DISPOSITIVI). */
 const char* const kZurkonHook =
@@ -398,9 +417,9 @@ void zurkon_menu_check(ppu_context* ctx)
     tod_lua_exec_L_quiet(L, kZurkonHook, self_tv);
     ctx->gpr[1] = r1; ctx->gpr[2] = r2; ctx->gpr[3] = r3; ctx->gpr[4] = r4; ctx->lr = lr;
 }
-/* func_00033F10 = native is_weapon_owned, func_0002F778 = native has_owned_item (declared by ppu_recomp.h) */
-void host_weapon_owned(ppu_context* ctx) { zurkon_menu_check(ctx); func_00033F10(ctx); }
-void host_has_owned_item(ppu_context* ctx) { zurkon_menu_check(ctx); func_0002F778(ctx); }
+/* func_00033F40 = native is_weapon_owned, func_0002F7A8 = native has_owned_item (declared by ppu_recomp.h) */
+void host_weapon_owned(ppu_context* ctx) { zurkon_menu_check(ctx); func_00033F40(ctx); }
+void host_has_owned_item(ppu_context* ctx) { zurkon_menu_check(ctx); func_0002F7A8(ctx); }
 int s_quit_on = 1, s_quit_slide = 1, s_opt_slide = 5;   /* TOD_PAUSE_OPT_SLIDE: the Options list layout (5 = seven rows, centred; 3 = eight rows, one empty at the bottom) */
 int s_opt_page = 0;                          /* 10/11: op 22 / 23 */
 uint32_t s_quit_found_L;                     /* op 12: the Lua state whose list got the item */
@@ -451,13 +470,13 @@ void host_get_current_level(ppu_context* ctx)
             fprintf(stderr, "[quit] pause-menu hook run %d on Lua state %08X: %s, caller self %s, list %s\n", s_tries[k], L,
                     ok == 2 ? "ok, called with the caller" : ok ? "ok" : "failed", self_tv ? "table" : "-", s_quit_found_L == L ? "FOUND (QUIT added)" : "not yet");
     }
-    func_00030810(ctx);
+    func_00030840(ctx);
 }
 
 /* alert10: QUIT on the main menu. The bar (NUOVO GIOCO / CARICA / ELIMINA / OPZIONI) is the frontend scene's frontendHandler;
  * its four items are fixed scene objects (no spare, and the script cannot make new ones), so the fifth item is drawn by the
  * overlay (src/ui/tod_overlay.cpp, the game's wide font) and lives in the host:
- *  - every frame the handler's onUpdate calls the native save_load_is_interface_displayed (frontend table, 0x39D400); the
+ *  - every frame the handler's onUpdate calls the native save_load_is_interface_displayed (frontend table, 0x39D630); the
  *    hook runs a small function (cached in the global tqFE) with the handler object, which reports through the bridge
  *    (op 14) the current item and the items' positions;
  *  - the pad filter (g_cellPad_filter, cellPad.c) sees the words handed to the game: on the last item RIGHT selects QUIT
@@ -546,7 +565,7 @@ void host_fe_update(ppu_context* ctx)
     const int sel = ours ? (int)fe_arg(L, 2, 0.0f) : 0, v = ours ? (int)fe_arg(L, 3, 0.0f) : 0;
     if (ours) vm_write32(L + 8, vm_read32(L + 0xC));   /* the native takes no argument (tolua: "[no object] expected") */
     const uint64_t lr = ctx->lr;
-    func_0039D400(ctx);
+    func_0039D630(ctx);
     if (ours) {
         const uint64_t nres = ctx->gpr[3];
         { const uint32_t t = vm_read32(L + 8);   /* the native's own result: is the save / load list on screen (bool) */
@@ -601,7 +620,7 @@ void fe_pad_filter(uint16_t* b)
 /* 10/11, issue #25 point 2: button hints (SELECT / BACK) under the pause menu's lists (main list, Options, Extras), which the
  * game draws without any (MISSION and the other pages have their own). The list's onUpdate (pause scene, ListUpdater) sets
  * self.isActive = listBehavior.hasFocus and then calls the native save_load_is_interface_displayed (pause / in-game table,
- * 0x2B960) every frame. As on the main menu (kFeHook), that global becomes a wrapper, installed once and only in the Lua
+ * 0x2B990) every frame. As on the main menu (kFeHook), that global becomes a wrapper, installed once and only in the Lua
  * state where kQuitHook found the list, that passes the state as extra arguments (marker 7072, isActive): no bridge call per
  * frame. The overlay draws the hints while frames keep coming with isActive and the save / load list is not up
  * (tod_pause_hint_state). TOD_PAUSE_HINTS=0 turns it off. */
@@ -650,7 +669,7 @@ void host_pause_update(ppu_context* ctx)
     /* 10/11 (user): not under the main list, where the row runs over the panel's frame; under the Options / Extras lists only */
     const int active = ours ? ((int)fe_arg(L, 2, 0.0f) && (int)fe_arg(L, 3, 0.0f) == 0 ? 1 : 0) : 0;
     if (ours) vm_write32(L + 8, vm_read32(L + 0xC));   /* the native takes no argument */
-    func_0002B960(ctx);
+    func_0002B990(ctx);
     if (ours) {
         const uint32_t t = vm_read32(L + 8);           /* the native's result: the save / load list is on screen (bool) */
         const int iface = ctx->gpr[3] >= 1 && vm_read32(t - 8u) == 1u && vm_read32(t - 4u) != 0u ? 1 : 0;
@@ -662,14 +681,14 @@ void host_pause_update(ppu_context* ctx)
 
 /* 10/11, game option "all weapons in every shop" (TOD_SHOP_ALL_WEAPONS: 1 = all but the RYNO, 2 = the RYNO too). The weapon
  * vendor's script (scene weaponvendor, ListUpdater setAvailableWeaps) lists the weapons of its weaponArray (Combuster .. RYNO,
- * enum 1..15) for which the native is_weapon_available (0x33E38, Lua wrapper of func_000265C8) answers true; only that scene
+ * enum 1..15) for which the native is_weapon_available (0x33E68, Lua wrapper of func_000265C8) answers true; only that scene
  * calls it. Here the native runs as before and its boolean (L->top - 8, Lua 5.0 TValue {tt 1, value}) is turned true. Read
  * at every call, so the Options row applies the next time a shop opens. */
 void host_weapon_available(ppu_context* ctx)
 {
     const uint32_t L = (uint32_t)ctx->gpr[3];
     const int w = (int)fe_arg(L, 1, -1.0f);
-    func_00033E38(ctx);
+    func_00033E68(ctx);
     const char* e = getenv("TOD_SHOP_ALL_WEAPONS");
     const int mode = e ? atoi(e) : 0;
     if (mode <= 0 || w < 1 || w > 15 || (w == 15 && mode < 2)) return;
@@ -685,7 +704,7 @@ void host_weapon_available(ppu_context* ctx)
     }
 }
 
-/* 10/11 diagnostics while TOD_SHOP_ALL_WEAPONS is on: the weapon bought (native purchase_weapon, 0x337A8) and its slot's
+/* 10/11 diagnostics while TOD_SHOP_ALL_WEAPONS is on: the weapon bought (native purchase_weapon, 0x337D8) and its slot's
  * slot's +0x10 / +0x11 bytes before / after (player data [0x89F1B8], slot w * 20). NB 10/11: on a save that owns every weapon
  * +0x10 reads 1 for all 15 and the game's is_weapon_owned agrees, so +0x10 is not "owned" alone: mappa 0089F1B8 to re-check */
 void host_purchase_weapon(ppu_context* ctx)
@@ -694,7 +713,7 @@ void host_purchase_weapon(ppu_context* ctx)
     const int w = (int)fe_arg(L, 1, -1.0f);
     const uint32_t pd = vm_read32(0x0089F1B8u);
     const int b0 = (w >= 0 && w < 32 && pd >= 0x10000u) ? vm_read8(pd + (uint32_t)w * 20u + 0x10u) : -1;
-    func_000337A8(ctx);
+    func_000337D8(ctx);
     const int b1 = (w >= 0 && w < 32 && pd >= 0x10000u) ? vm_read8(pd + (uint32_t)w * 20u + 0x10u) : -1;
     const uint32_t top = vm_read32(L + 0x08);
     fprintf(stderr, "[shop] purchase_weapon(%d): owned %d -> %d, level %d, result tt %u val %u\n", w, b0, b1,
@@ -708,7 +727,7 @@ int row_section(int r)
     static const char* const kGfx[] = { "RSX_SCALE", "RSX_DISPLAY", "TOD_ASPECT", "RSX_AA", "RSX_ANISO", "RSX_TEX_LOD_BIAS",
         "RSX_SHADOW_SCALE", "RSX_BLOOM_SCALE", "RT_AO", "RT_AO_QUALITY", "RSX_SSR", "RSX_VSYNC", "TOD_FPS", "TOD_FPS_COUNTER" };
     static const char* const kPad[] = { "TOD_PROMPTS", "TOD_DS_TRIGGERS", "TOD_DS_TRIGGER_STRENGTH", "TOD_DS_FIRE_R2",
-        "TOD_PAD_SWAP_R1R2", "TOD_PAD_SWAP_L1L2" };
+        "TOD_DS_LIGHT", "TOD_DS_MOTION", "TOD_DS_HAPTICS", "TOD_DS_HAPTIC_STRENGTH", "TOD_PAD_SWAP_R1R2", "TOD_PAD_SWAP_L1L2" };
     const char* k = kRowTab[r - 1].key;
     if (k[0] == '!') return 3;                 /* the CHEAT page */
     for (const char* g : kGfx) if (!strcmp(k, g)) return 2;
@@ -724,17 +743,20 @@ void host_pc_opt(ppu_context* ctx)
     s_toc = toc;
     const uint64_t L = ctx->gpr[3];
     const int op = (int)lua_arg(ctx, L, 1, -1.0);
-    const int row = (int)lua_arg(ctx, L, 2, 0.0);
+    const int arg_row = (int)lua_arg(ctx, L, 2, 0.0);
     const double val = lua_arg(ctx, L, 3, 0.0);
+    /* RACiT: ops that name a page row count the rows shown (vis_row); the others pass a text id or a number */
+    const int row = (op >= 1 && op <= 4) || op == 6 || op == 11 ? vis_row(arg_row) : arg_row;
+    if (s_nvis < 0) build_vis();
     static int s_calls = 0;
-    if (s_calls++ < 60) fprintf(stderr, "[menu] pc_opt call %d: op=%d row=%d val=%g (L=0x%08X)\n", s_calls, op, row, val, (unsigned)L);
+    if (s_calls++ < 60) fprintf(stderr, "[menu] pc_opt call %d: op=%d row=%d val=%g (L=0x%08X)\n", s_calls, op, arg_row, val, (unsigned)L);
     const bool ok = row >= 1 && row <= kRows;
     /* alert10 (mq22, rs2): a DIRECT Lua call of this bridge leaves 2 CallInfos + 1 nCcalls behind ("C stack overflow" after
      * ~200); through pcall (the Options page, the pause QUIT) nothing is left: >700 calls with ci / nCcalls unchanged. So the
      * scripts call it only through pcall, and the main-menu hook does not call it every frame (see kFeHook). */
     switch (op) {
     case -1: push_number(ctx, L, 7071.0); break;       /* no argument at all: the handshake */
-    case 0:  push_number(ctx, L, (double)kRows); break;
+    case 0:  push_number(ctx, L, (double)s_nvis); break;
     case 1:  push_number(ctx, L, ok ? (double)row_text(row) : 0.0); break;
     case 2:  if (ok) row_step(row, val > 0 ? 1 : val < 0 ? -1 : 0); push_number(ctx, L, ok ? (double)row_text(row) : 0.0); break;
     case 3:  push_number(ctx, L, ok ? (double)kRowTab[row - 1].label : 0.0); break;
@@ -799,7 +821,7 @@ bool mods_have_patched_archive()
     if (dir.empty()) return false;
     const fs::path tail = fs::path("packed") / "game" / "global_cached.psarc";
     const bool disc = fs::is_regular_file(dir / "PS3_GAME" / "USRDIR" / tail, ec) || fs::is_regular_file(dir / "USRDIR" / tail, ec);
-    const bool hdd  = fs::is_regular_file(dir / "game" / "BCES00052" / "USRDIR" / tail, ec);
+    const bool hdd  = fs::is_regular_file(dir / "game" / "BCUS98127" / "USRDIR" / tail, ec);
     return disc && hdd;
 }
 
@@ -818,10 +840,10 @@ void install()
     { const char* q = getenv("TOD_PAUSE_QUIT"); s_quit_on = (q && q[0] == '0') ? 0 : 1; }
     { const char* q = getenv("TOD_PAUSE_QUIT_SLIDE"); s_quit_slide = (q && q[0] == '0') ? 0 : 1; }
     { const char* q = getenv("TOD_PAUSE_OPT_SLIDE"); if (q && q[0] >= '1' && q[0] <= '9') s_opt_slide = atoi(q); }
-    if (s_quit_on) ppu_register_function(0x00030810u, host_get_current_level);   /* quit125 */
-    ppu_register_function(0x0002F778u, host_has_owned_item);   /* 11/11: the same, DISPOSITIVI */
-    ppu_register_function(0x00033F10u, host_weapon_owned);   /* 11/11: TOD_ZURKON_WEAPON, the ARMI / DISPOSITIVI cells (kZurkonHook) */
-    ppu_register_function(0x00033E38u, host_weapon_available);   /* 10/11: TOD_SHOP_ALL_WEAPONS (does nothing while it is 0) */
+    if (s_quit_on) ppu_register_function(0x00030840u, host_get_current_level);   /* quit125 */
+    ppu_register_function(0x0002F7A8u, host_has_owned_item);   /* 11/11: the same, DISPOSITIVI */
+    ppu_register_function(0x00033F40u, host_weapon_owned);   /* 11/11: TOD_ZURKON_WEAPON, the ARMI / DISPOSITIVI cells (kZurkonHook) */
+    ppu_register_function(0x00033E68u, host_weapon_available);   /* 10/11: TOD_SHOP_ALL_WEAPONS (does nothing while it is 0) */
     if (const char* da = getenv("TOD_SHOP_DUMP_AT")) {   /* 10/11 test only: the weapon slots' bytes every 10 s from that second on */
         const int at = atoi(da);
         std::thread([at] {
@@ -836,11 +858,11 @@ void install()
             }
         }).detach();
     }
-    { const char* sa = getenv("TOD_SHOP_ALL_WEAPONS"); if (sa && atoi(sa) > 0) ppu_register_function(0x000337A8u, host_purchase_weapon); }
+    { const char* sa = getenv("TOD_SHOP_ALL_WEAPONS"); if (sa && atoi(sa) > 0) ppu_register_function(0x000337D8u, host_purchase_weapon); }
     { const char* ph = getenv("TOD_PAUSE_HINTS"); s_ph_on = (ph && ph[0] == '0') ? 0 : 1;
-      if (s_ph_on && s_quit_on) ppu_register_function(0x0002B960u, host_pause_update); else s_ph_on = 0; }   /* 10/11: #25 point 2 */
+      if (s_ph_on && s_quit_on) ppu_register_function(0x0002B990u, host_pause_update); else s_ph_on = 0; }   /* 10/11: #25 point 2 */
     { const char* mq = getenv("TOD_MAIN_QUIT"); s_fe_main_on = (mq && mq[0] == '0') ? 0 : 1;
-      if (s_fe_main_on) { ppu_register_function(0x0039D400u, host_fe_update); g_cellPad_filter = fe_pad_filter; } }   /* alert10: QUIT on the main menu */
+      if (s_fe_main_on) { ppu_register_function(0x0039D630u, host_fe_update); g_cellPad_filter = fe_pad_filter; } }   /* alert10: QUIT on the main menu */
     read_env();
     pick_language();
     { const char* ps = getenv("TOD_MENU_PRESELECT"); s_preselect = (ps && *ps == '1') ? 1 : 0; }

@@ -2,7 +2,7 @@
 """Post-lift patch: PPU priority hints `or r31,r31,r31` (guest spin/delay loops) -> PPU_HINT_PAUSE().
 
 The lifter turns `or rX,rX,rX` into `rX = rX | rX;`, which the compiler deletes, so the guest's
-delay loops (func_005A6E28 and ~25 siblings: 16/32 hints per loop body) become empty and the
+delay loops (func_005A7088 and ~25 siblings: 16/32 hints per loop body) become empty and the
 poll loops that call them hammer the polled line and the SMT sibling. Each maximal run of
 consecutive hint lines is replaced by ONE PPU_HINT_PAUSE() (first line) + no-ops; the macro
 executes g_ppu_hint_pause x _mm_pause (env PPU_HINT_PAUSE, default 0 = unchanged behaviour,

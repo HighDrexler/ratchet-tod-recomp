@@ -6,7 +6,7 @@ stored in this repository: the patch is our Lua source, compiled here, spliced i
 
 Writes the patched archive TWICE, where the port's mods folder (src/patches/mods.cpp, TOD_MODS_DIR) looks:
   OUT/PS3_GAME/USRDIR/packed/game/global_cached.psarc        (the disc copy, read first)
-  OUT/game/BCES00052/USRDIR/packed/game/global_cached.psarc  (the HDD install copy the game then runs from)
+  OUT/game/BCUS98127/USRDIR/packed/game/global_cached.psarc  (the HDD install copy the game then runs from)
 The game opens both and reads the table of contents of each; a file that differs from the other breaks the boot,
 so both get the same bytes. The original file is only read.
 
@@ -101,7 +101,7 @@ def main(argv):
             repl.append("%d=%s" % (idx, p))
             print("%s: entry %d patched (%d bytes)" % (name, idx, len(new)))
     first = os.path.join(outdir, "PS3_GAME", "USRDIR", "packed", "game", "global_cached.psarc")
-    second = os.path.join(outdir, "game", "BCES00052", "USRDIR", "packed", "game", "global_cached.psarc")
+    second = os.path.join(outdir, "game", "BCUS98127", "USRDIR", "packed", "game", "global_cached.psarc")
     os.makedirs(os.path.dirname(first), exist_ok=True)
     os.makedirs(os.path.dirname(second), exist_ok=True)
     R.main((["--inplace"] if inplace else []) + [src, first] + repl)

@@ -96,6 +96,7 @@ extern const char* g_hle_inflight[];                /* ppu_hle.cpp: the HLE each
 void     ppu_report_guest_lrs(void);               /* ppu_loader.cpp: every thread's lr/r3/sp */
 void     ppu_report_guest_chains(int depth);        /* ppu_loader.cpp: lr/cia + back-chain return addresses */
 extern "C" void (*g_ppu_chain_hook)(unsigned tid, const uint64_t* gpr, uint64_t lr, uint64_t ctr, uint32_t cia);   /* frz107: per-thread extra dump in the [stall] probe */
+extern "C" void tod_logo_argv(void);                   /* ui/tod_logo.cpp: -no_legal off while there is no launcher logo yet */
 extern "C" void anim_cap_init(void);                   /* capture_patch.c: reads the SPU_HLE_WID0 / ANIM_* environment (frz107: called from main after tod.ini) */
 extern "C" void anim_hle_dump_stall(void);        /* anim_hle.c: the SPU anim consumer (wid0) state */
 extern "C" void spurs_policy_dump_stall(void);    /* spurs_policy.c: resident policy-module contexts (image_id, pc, reservation) */
@@ -123,7 +124,7 @@ static long long s_syn_sleep_q, s_syn_sleep_us;   /* QPC at the synth tick's usl
 extern "C" unsigned g_tod_hero_handle = 0;   /* tod_bot.cpp: the hero, from the level's set_follow_cam */
 extern "C" unsigned ppu_boot_frames_presented(void);
 
-/* AUDIO_TICK_DIAG=<ms> (aud104; 1 = threshold 25 ms): per synth tick (func_006F17EC, called from syn_tick_timer_thread at lr 0x6F1BA0; the
+/* AUDIO_TICK_DIAG=<ms> (aud104; 1 = threshold 25 ms): per synth tick (func_006F1A6C, called from syn_tick_timer_thread at lr 0x6F1E20; the
  * loop is: tick; usleep(1e6/rate); repeat). Independent of TOD_FNTRACE (the older block in tod_fntrace needs it, which is why [syn-late] never
  * printed in aud103). One line per tick whose period (entry to entry) exceeds the threshold, splitting it into
  *   slept   = tod_usleep_pre -> next tick entry (over = slept - asked: the OS wake-up delay),
@@ -140,7 +141,7 @@ static long long s_syn_sleep_cyc;       /* the thread's cycle counter at its usl
 static int s_syn_diag_on = -1;
 static void syn_blk_note(unsigned kind, unsigned num, uint32_t lr, long long q0, long long q1)
 {
-    if (kind == 0 && lr == 0x006F1BA0u && (num == 141 || num == 142)) return;   /* the tick's own sleep */
+    if (kind == 0 && lr == 0x006F1E20u && (num == 141 || num == 142)) return;   /* the tick's own sleep */
     static double f = 0; if (f == 0) { LARGE_INTEGER x; QueryPerformanceFrequency(&x); f = (double)x.QuadPart; }
     const double ms = (q1 - q0) * 1000.0 / f;
     SynBlk& b = s_synblk; b.n++; b.sum_ms += ms; if (kind) b.hle_ms += ms;
@@ -159,8 +160,8 @@ static void syn_tick_diag(ppu_context* ctx)
        * (priority inheritance), see ppu_sysprx.cpp lwmd_taken. */
       static int bst = -1;
       if (bst < 0) { const char* e = getenv("AUDIO_SYN_LOCK_BOOST"); bst = (e && e[0] == '1') ? 1 : 0; }
-      if (bst > 0 && (uint32_t)ctx->lr == 0x006F1BA0u && g_syn_boost_tid == 0) { g_syn_boost_tid = (unsigned)ctx->thread_id; fprintf(stderr, "[syn-diag] lock boost on for thread %u\n", g_syn_boost_tid); } }
-    if (s_syn_diag_on <= 0 || (uint32_t)ctx->lr != 0x006F1BA0u) return;
+      if (bst > 0 && (uint32_t)ctx->lr == 0x006F1E20u && g_syn_boost_tid == 0) { g_syn_boost_tid = (unsigned)ctx->thread_id; fprintf(stderr, "[syn-diag] lock boost on for thread %u\n", g_syn_boost_tid); } }
+    if (s_syn_diag_on <= 0 || (uint32_t)ctx->lr != 0x006F1E20u) return;
     static double f = 0, cpus = 1;          /* QPC ticks/s, thread cycles per us */
     static long long tl = 0, tcyc = 0;      /* previous tick entry */
     static unsigned nt = 0, hov[5], hwk[5]; static double t5 = 0, dtmax = 0, ovmax = 0, wkmax = 0, cpumax = 0, blkmax = 0;
@@ -208,13 +209,13 @@ static void syn_tick_diag(ppu_context* ctx)
 }
 extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
 {
-    if (addr == 0x0028BD60) {   /* set_follow_cam(handle, ...): always, the bot needs it */
+    if (addr == 0x0028BD90) {   /* set_follow_cam(handle, ...): always, the bot needs it */
         if ((unsigned)ctx->gpr[3] != g_tod_hero_handle)
             fprintf(stderr, "[bot] set_follow_cam handle=%08X\n", (unsigned)ctx->gpr[3]);
         g_tod_hero_handle = (unsigned)ctx->gpr[3];
         return;
     }
-    if (addr == 0x006F17EC) {   /* TOD_SND49_FIX (default ON): REALTIME_MOVIE (group 49) cue voices (645C48: +0x5C=10 = no auto-end, vtbl 855E00 +0x34 stub
+    if (addr == 0x006F1A6C) {   /* TOD_SND49_FIX (default ON): REALTIME_MOVIE (group 49) cue voices (645C48: +0x5C=10 = no auto-end, vtbl 855E00 +0x34 stub
                                  * returns 0) only end by an explicit stop (5B2150 -> flags+0x64 |= 4) that never arrives with -no_movies: the voice keeps the
                                  * ducking rule 0 (x0.45 on all SFX groups) forever. After TOD_SND49_SECS (default 120) in st=4, set the kill flag so
                                  * 5B9850 goes 4->7->0 and the REAPER (5B29B8) frees it. */
@@ -244,7 +245,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             }
         }
     }
-    if (addr == 0x005E9150 || addr == 0x005F4198 || addr == 0x005E8A78 || addr == 0x005E5C08) {
+    if (addr == 0x005E93D0 || addr == 0x005F4418 || addr == 0x005E8CF8 || addr == 0x005E5E88) {
         /* TOD_FXLOG=1: outcome of every FX spawn, per effect id (notes: fx_spawn_hook.md). The core 5E9150
          * calls the cull/LOD test 5F4198, then the pool alloc 5E8A78, then 5E5C08 only on success, all on
          * the caller's thread: a spawn whose next stage never comes was dropped at that stage. "lod" = culled
@@ -256,7 +257,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
          * vanished -- beams, trails, the Groovitron's lights -- so 0 is not "full detail". */
         static int pin = -2;
         if (pin == -2) { const char* e = getenv("TOD_FX_DETAIL"); pin = e ? atoi(e) : -1; }
-        if (addr == 0x005F4198 && pin >= 0) {
+        if (addr == 0x005F4418 && pin >= 0) {
             const unsigned cfg = vm_read32(0x106EE7FC);
             if (cfg >= 0x10000000u && cfg < 0x40000000u) vm_write32(cfg + 0x70C, (unsigned)pin);
         }
@@ -271,7 +272,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             else if (stage == 2) c_alloc[cur]++;
             stage = 0;
         };
-        if (addr == 0x005E9150) {
+        if (addr == 0x005E93D0) {
             settle();
             cur = (unsigned)ctx->gpr[3] & 0xFFFF; lod = 0;
             if (cur >= NID) return;
@@ -285,14 +286,14 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             }
         } else if (!stage) {
             return;
-        } else if (addr == 0x005F4198) {   /* r4 = def */
+        } else if (addr == 0x005F4418) {   /* r4 = def */
             const unsigned cfg = vm_read32(0x106EE7FC);
             if (cfg >= 0x10000000u && cfg < 0x40000000u) {
                 const unsigned d = vm_read32(cfg + 0x70C);
                 detail = d;
                 lod = d > vm_read8((unsigned)ctx->gpr[4] + 0x99);
             }
-        } else if (addr == 0x005E8A78) {
+        } else if (addr == 0x005E8CF8) {
             stage = 2;
         } else {
             c_ok[cur]++; stage = 0;
@@ -322,7 +323,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
         }
         return;
     }
-    if (addr == 0x006F17EC) syn_tick_diag(ctx);
+    if (addr == 0x006F1A6C) syn_tick_diag(ctx);
     static int on = -1;
     if (on < 0) on = getenv("TOD_FNTRACE") ? 1 : 0;
     if (!on) return;
@@ -339,21 +340,21 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
     double t = (double)GetTickCount64()/1000.0;
     unsigned r3 = (unsigned)ctx->gpr[3];
     auto F = [](unsigned a) { unsigned u = vm_read32(a); float f; memcpy(&f, &u, 4); return (double)f; };
-    if (addr == 0x005AD700 || addr == 0x005AD7A8) {   /* voice add/remove to its group's list (voice+0x20 = group idx): group 49 REALTIME_MOVIE only */
+    if (addr == 0x005AD980 || addr == 0x005ADA28) {   /* voice add/remove to its group's list (voice+0x20 = group idx): group 49 REALTIME_MOVIE only */
         const unsigned w20 = vm_read32(r3 + 0x20);
         if (w20 == 49 || (w20 >> 16) == 49 || (w20 >> 24) == 49 || (w20 & 0xFF) == 49) {
             static int lines = 0;
             if (lines++ < 100) {
-                fprintf(stderr, "[sndvoice] %s t=%.3f voice=%08X w20=%08X lr=%08X flags64=%08X words:", addr == 0x5AD700 ? "ADD" : "REMOVE", t, r3, w20, (unsigned)ctx->lr, vm_read32(r3 + 0x64));
+                fprintf(stderr, "[sndvoice] %s t=%.3f voice=%08X w20=%08X lr=%08X flags64=%08X words:", addr == 0x5AD980 ? "ADD" : "REMOVE", t, r3, w20, (unsigned)ctx->lr, vm_read32(r3 + 0x64));
                 for (int q = 0; q < 16; q++) fprintf(stderr, " %08X", vm_read32(r3 + q * 4));
                 fprintf(stderr, "\n");
             }
         }
         return;
     }
-    if (addr == 0x005ADB78 || addr == 0x005ADBF8 || addr == 0x005AE0A8 || addr == 0x005AE1C0 || addr == 0x005ADC70 ||
-        addr == 0x005ADCB8 || addr == 0x005ADD00 || addr == 0x005AF458 || addr == 0x005AF170 || addr == 0x005AE798 ||
-        addr == 0x005AEBE8 || addr == 0x005AED20 || addr == 0x005AF320 || addr == 0x005B4B10 || addr == 0x005AE558) {
+    if (addr == 0x005ADDF8 || addr == 0x005ADE78 || addr == 0x005AE328 || addr == 0x005AE440 || addr == 0x005ADEF0 ||
+        addr == 0x005ADF38 || addr == 0x005ADF80 || addr == 0x005AF6D8 || addr == 0x005AF3F0 || addr == 0x005AEA18 ||
+        addr == 0x005AEE68 || addr == 0x005AEFA0 || addr == 0x005AF5A0 || addr == 0x005B4D90 || addr == 0x005AE7D8) {
         /* SCREAM sound-group API (5ADB78 fade, 5ADBF8 fade from, 5AE0A8/5AE1C0 mask fades, 5ADC70/CB8/D00 set +0/+4/+8,
          * 5AF458/5AF170 solo/unsolo, 5AE798/5AEBE8 mute, 5AED20/5AF320 unmute, 5B4B10 reset, 5AE558 reset fades) */
         if (n <= 400)
@@ -361,11 +362,11 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
                     (unsigned)ctx->gpr[4], (unsigned)ctx->gpr[5], (unsigned)ctx->gpr[6], ctx->fpr[1], ctx->fpr[2], ctx->fpr[3], (unsigned)ctx->lr);
         return;
     }
-    if (addr == 0x002500F8) {   /* sound group fade(group, kind 0 vol/1 lowpass/2 pitch, target, seconds); 277C80 = Lua group_fade_vol */
+    if (addr == 0x00250128) {   /* sound group fade(group, kind 0 vol/1 lowpass/2 pitch, target, seconds); 277C80 = Lua group_fade_vol */
         fprintf(stderr, "[sndfade] 2500F8 #%u t=%.3f group=%d kind=%d target=%g time=%g lr=%08X\n", n, t, (int)r3, (int)ctx->gpr[4], ctx->fpr[1], ctx->fpr[2], (unsigned)ctx->lr);
         return;
     }
-    if (addr == 0x005A78F8) {   /* pad module: r3 = module base (r25) */
+    if (addr == 0x005A7B58) {   /* pad module: r3 = module base (r25) */
         static unsigned last = 0xFFFFFFFF; static int lines = 0;
         r3 = vm_read32((unsigned)ctx->gpr[2] - 0x7EAC); unsigned d2 = vm_read16(r3 + 0x41C + 0x92), d1 = vm_read16(r3 + 0x41C + 0x90);
         unsigned key = (d1 << 16) | d2;
@@ -381,7 +382,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
         }
         return;
     }
-    if (addr == 0x00263120) {   /* HUD object G = r3 */
+    if (addr == 0x00263150) {   /* HUD object G = r3 */
         static unsigned lst = 0xFFFFFFFF; static unsigned l8 = 0;
         unsigned st = vm_read32(r3 + 0x6C); float f8 = (float)F(r3 + 0x3D8);
         unsigned b8; memcpy(&b8, &f8, 4);
@@ -393,11 +394,11 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
         }
         return;
     }
-    if (addr == 0x0069B590) {
+    if (addr == 0x0069B810) {
         { unsigned lr_ = (unsigned)ctx->lr;
-          if (lr_ == 0x226008 || lr_ == 0x226020) {
+          if (lr_ == 0x226038 || lr_ == 0x226050) {
             unsigned r4e = (unsigned)ctx->gpr[4]; double p = F(r4e), dt = ctx->fpr[1] * F(r3 + 4);
-            static double lastp[2] = {0, 0}; static unsigned cc[2] = {0, 0}; int w = (lr_ == 0x226020);
+            static double lastp[2] = {0, 0}; static unsigned cc[2] = {0, 0}; int w = (lr_ == 0x226050);
             cc[w]++;
             if (p > lastp[w] + 0.3) fprintf(stderr, "[whud] HUDT REARM lr=%08X r4=%08X t=%.3f from=%g to=%g dt=%g%c", lr_, r4e, t, lastp[w], p, dt, 10);
             else if (p > 0 && dt > p) fprintf(stderr, "[whud] HUDT EXPIRE lr=%08X r4=%08X t=%.3f was=%g dt=%g%c", lr_, r4e, t, p, dt, 10);
@@ -409,7 +410,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
         }
         return;
     }
-    if (addr == 0x006F17EC) {   /* every 2 s: SCREAM sound-group fade state (table [[0x8A80C8]], 0xB0 a group;
+    if (addr == 0x006F1A6C) {   /* every 2 s: SCREAM sound-group fade state (table [[0x8A80C8]], 0xB0 a group;
                                     * 3 fades at +0x50 + kind*24: vol, low-pass, pitch; +0x10 -> live value) */
         static double tg = 0;
         if (t - tg >= 2.0) {
@@ -458,7 +459,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             }
         }
     }
-    if (addr == 0x006F17EC) {   /* NextSynth audio tick (syn_tick_timer_thread): lag of the producer behind the reader */
+    if (addr == 0x006F1A6C) {   /* NextSynth audio tick (syn_tick_timer_thread): lag of the producer behind the reader */
         const unsigned toc = (unsigned)ctx->gpr[2];
         auto G = [&](int off) { return vm_read32(vm_read32(toc + off)); };
         const unsigned ri = vm_read32(vm_read32(vm_read32(toc - 0x4994)) + 4) & 7, w = G(-0x497C), Nq = G(-0x48E8);
@@ -501,9 +502,9 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
         }
         return;
     }
-    if (addr == 0x0026D000 || addr == 0x002511F8) {   /* HUD "triangle pressed?" + its press query (h5142.md) */
+    if (addr == 0x0026D030 || addr == 0x00251228) {   /* HUD "triangle pressed?" + its press query (h5142.md) */
         static std::atomic<unsigned> lastH{0};
-        if (addr == 0x0026D000) {
+        if (addr == 0x0026D030) {
             lastH = r3;
             unsigned toc = (unsigned)ctx->gpr[2], ctr = vm_read32(vm_read32(toc - 0x7340) + 0xD0);
             /* the triangle binding at H+0x1108: state mask +0xC (bit 0 = pressed), manager slot +0x44 (-1 = not registered) */
@@ -544,7 +545,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
      * inactive; 65B468 = the quad draw. Per root: each child panel's vptr,
      * state, request, alpha, children -- printed when it changes. Per 2 s: the
      * quad draws by caller. */
-    if (addr == 0x0065CA80) {
+    if (addr == 0x0065CD00) {
         const unsigned node = r3;
         if (vm_read32(node + 0x54) != 0) return;   /* only roots */
         char sig[1024]; int o = 0;
@@ -566,7 +567,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             fprintf(stderr, "[anark] t=%.3f %s\n", t, sig); }
         return;
     }
-    if (addr == 0x0065B468) {
+    if (addr == 0x0065B6E8) {
         static std::atomic<unsigned> lrs[16], cnts[16]; static double t0 = 0;
         const unsigned lr = (unsigned)ctx->lr;
         for (int i = 0; i < 16; i++) {
@@ -603,7 +604,7 @@ extern "C" void tod_fntrace(unsigned addr, ppu_context* ctx)
             fprintf(stderr, "\n"); }
         return;
     }
-    if (addr == 0x0028D4E8) {
+    if (addr == 0x0028D518) {
         if (n <= 300)
             fprintf(stderr, "[whud] 28D4E8 #%u t=%.3f state=%u secs=%d lr=%08X\n", n, t, r3, (int)ctx->gpr[4], (unsigned)ctx->lr);
         return;
@@ -1030,7 +1031,7 @@ void stall_lite_snapshot(int k, double since_ms)
     s_lite_ph[0] += t1 - t0; s_lite_ph[1] += t2 - t1; s_lite_ph[3] += t3 - t2;
     if (smax > s_lite_susp_max) s_lite_susp_max = smax;
 }
-/* frz107: guided read for a PPU thread parked in func_0048DA58 (waits for the completion flag of an animation command; frz106 report).
+/* frz107: guided read for a PPU thread parked in func_0048DCB0 (waits for the completion flag of an animation command; frz106 report).
  * Everything is read through VirtualQuery + SEH, so a wild guest address cannot crash the dump. Only runs inside the [stall] dump. */
 bool stall_rd32(uint32_t ea, uint32_t* out)
 {
@@ -1052,12 +1053,12 @@ void stall_chain_hook(unsigned tid, const uint64_t* gpr, uint64_t lr, uint64_t c
 {
     (void)ctr;
     static const bool test_all = getenv("TOD_STALL_HOOKTEST") != NULL;   /* test only: guided read for EVERY thread (garbage regs = robustness test) */
-    const bool in_wait = test_all || (lr >= 0x48DA58 && lr < 0x48DB58) || (cia >= 0x48DA58 && cia < 0x48DB58);
+    const bool in_wait = test_all || (lr >= 0x48DCB0 && lr < 0x48DDB0) || (cia >= 0x48DCB0 && cia < 0x48DDB0);
     if (!in_wait) return;
     const uint32_t toc = (uint32_t)gpr[2], sp = (uint32_t)gpr[1], fl = (uint32_t)gpr[31];
     uint32_t base = 0, gen = 0, put = 0, w = 0, v = 0, h = 0;
     const bool ob = stall_rd32(toc + 0x6B68u, &base);
-    fprintf(stderr, "[anim-wait] tid %u parked in func_0048DA58 wait loop: flag@%08X toc=%08X sp=%08X base=[toc+6B68]=%s%08X\n", tid, fl, toc, sp, ob ? "" : "(unreadable) ", base);
+    fprintf(stderr, "[anim-wait] tid %u parked in func_0048DCB0 wait loop: flag@%08X toc=%08X sp=%08X base=[toc+6B68]=%s%08X\n", tid, fl, toc, sp, ob ? "" : "(unreadable) ", base);
     if (ob && base) {
         const bool og = stall_rd32(base + 0x210u, &gen), op = stall_rd32(base + 0x214u, &put), ow = stall_rd32(base + 0x8220u, &w);
         fprintf(stderr, "[anim-wait]   ring: gen[base+210]=%s%08X put[base+214]=%s%08X W[base+8220]=%s%08X\n", og ? "" : "(?) ", gen, op ? "" : "(?) ", put, ow ? "" : "(?) ", w);
@@ -1067,7 +1068,7 @@ void stall_chain_hook(unsigned tid, const uint64_t* gpr, uint64_t lr, uint64_t c
             for (int r = 0; r < 4; r++) { char t[24]; snprintf(t, sizeof t, "line W row%d", r); stall_words(t, ln + 32u * r, 8); }
         }
     }
-    /* handle passed to func_0048DA58 by func_004C0C50: frame of 48DA58 is sp (0x90 bytes), the caller's frame follows */
+    /* handle passed to func_0048DCB0 by func_004C0EA8: frame of 48DA58 is sp (0x90 bytes), the caller's frame follows */
     const bool oh = stall_rd32(sp + 0x90u + 0x1C0u, &h);
     fprintf(stderr, "[anim-wait]   handle [sp+0x90+0x1C0]=%s%08X -> gen=%u idx=%u; expected slot flag = %08X (waiting on %08X)%s\n", oh ? "" : "(?) ", h, h >> 10, h & 0x3FFu,
             base ? base + 0x230u + ((h & 0x3FFu) << 5) : 0u, fl, (base && base + 0x230u + ((h & 0x3FFu) << 5) == fl) ? " MATCH" : " (no match: handle slot differs)");
@@ -1155,11 +1156,11 @@ extern "C" void cellSaveData_flush_async(void);   /* hitch116: PS3_SAVEDATA_ASYN
 /* ---------------------------------------------------------------------------
  * Frame rate (TOD_FPS) -- docs/FRAMERATE.md. The game paces itself: Timer
  * object at guest 0x10731D00, +4 = min dt (cap, default 1/75 s), +8 = max dt
- * (0.08 s); its own flags -capfps N / -lockfps N / -60fps (func_0048A018) set
+ * (0.08 s); its own flags -capfps N / -lockfps N / -60fps (func_0048A270) set
  * them from argv. Approach: TOD_FPS=<n> appends "-capfps;<n>" to PS3_ARGV,
  * which ppu_run (ppu_loader.cpp) turns into guest argv[1..] -- no relift, no
  * guest write at a racy point. TOD_FPS=lock<n> uses -lockfps (fixed dt).
- * For n > 75 func_0069AEC0 re-clamps TS+4 to >= the float at 0x8AA558
+ * For n > 75 func_0069B140 re-clamps TS+4 to >= the float at 0x8AA558
  * (1/75), so that constant (static .rodata, patched right after ppu_load_elf,
  * before any guest code runs) is lowered to 1/n. Unset: nothing changes.
  * -----------------------------------------------------------------------*/
@@ -1170,15 +1171,15 @@ static long long s_qpf = 0;
 #define TOD_A_TIMER 0x10731D00u        /* the game's Timer object: +4 min dt (cap), +8 max dt */
 
 /* TOD_SYN_REPOLL_US (default 1000; 0 = the game's own): the NextSynth tick
- * (func_006F1B34) kicks one SPU job, and when the job has not finished at its next
- * tick it re-polls after usleep(1e6/240) = 4166 us (lr 0x6F1BA0). The poll is a
- * memory read (func_007E5980). On the PS3 the job is done by then; here it often
+ * (func_006F1DB4) kicks one SPU job, and when the job has not finished at its next
+ * tick it re-polls after usleep(1e6/240) = 4166 us (lr 0x6F1E20). The poll is a
+ * memory read (func_007E5C00). On the PS3 the job is done by then; here it often
  * is not, so every round trip lost ~2 ms on average waiting for the re-poll and
  * the synth fell behind the audio ring in heavy fights (explosion crackle).
  * Re-poll after 1 ms instead. */
 extern "C" void (*g_lv2_usleep_pre)(ppu_context* ctx, uint64_t* usec);
 static uint64_t s_syn_repoll_us = 1000;
-/* TOD_WAITDIAG=1: wait episodes of func_00534EC0 (usleep(30us) polls of a job flag): per (caller lr, flag address, slot)
+/* TOD_WAITDIAG=1: wait episodes of func_00535118 (usleep(30us) polls of a job flag): per (caller lr, flag address, slot)
  * polls, episodes, wall ms; [waitdiag] line every 5 s. Off by default. */
 struct WaitKey { uint32_t lr, flag, slot; unsigned long long ms_us, n, eps; };
 extern "C" unsigned long long ps3_qpc_us(void);
@@ -1215,7 +1216,7 @@ static void waitdiag_note(ppu_context* ctx, uint64_t usec)
 static void tod_usleep_pre(ppu_context* ctx, uint64_t* usec)
 {
     waitdiag_note(ctx, *usec);
-    if ((uint32_t)ctx->lr != 0x006F1BA0u) return;
+    if ((uint32_t)ctx->lr != 0x006F1E20u) return;
     { /* AUDIO_SYN_PERIOD_LOG=<ms>: the synth tick's own cadence (aud103). One line per gap between two of its sleeps longer than <ms>,
        * on the same clock as the [audio-gap] lines (QPC ms), with the sleep it asked for and the RSX frame. */
       static int thr = -1; static long long last;
@@ -1327,9 +1328,9 @@ static void fps_setup_argv(void)
 /* ---------------------------------------------------------------------------
  * Ultrawide (TOD_ASPECT, opt-in, default off).
  * TOD_ASPECT = 16:9 | 21:9 | 32:9 | <w>:<h> | <ratio> | auto (the window's / screen's own shape).
- * The game picks its screen aspect from the video-out state (func_00501C40: aspect 2 -> the float at
+ * The game picks its screen aspect from the video-out state (func_00501E98: aspect 2 -> the float at
  * guest 0x8A73FC = 16/9, else the 4/3 at 0x8A73F8) and stores it in the global graphics config
- * (0x1064F430 + 0x128), from which the 3D cameras build their projection (func_00231BB8 reads both
+ * (0x1064F430 + 0x128), from which the 3D cameras build their projection (func_00231BE8 reads both
  * constants too). Writing the chosen ratio over the 16/9 constant, right after the ELF is loaded and
  * before any guest code runs, makes every 3D view wider (the vertical field of view is unchanged).
  * The guest still renders its 1280x720 frame (x RSX_SCALE), so that frame comes out horizontally
@@ -1459,7 +1460,7 @@ static void uis_note(const char* what)
 }
 static int menu_sync_hook(void) { s_uis_flips++; uis_note("FLIP"); s_uis_quads = 0; return 0; }   /* the flip-time wait proved useless (get == put already) */
 static void fifo_kick(void);
-/* Called by func_00629180 (src/stubs/ui_sync.cpp) before a UI quad's vertices are written: in a menu, wake the walker and wait
+/* Called by func_00629400 (src/stubs/ui_sync.cpp) before a UI quad's vertices are written: in a menu, wake the walker and wait
  * (at most 5 ms) until it has consumed everything queued (control get == put). */
 static int s_uis_park = 0, s_uis_maxms = 20;   /* default: wait for the walker to reach put, at most 20 ms (09/11 r_P20: no flicker, 3 timeouts in a session, 60 fps); TOD_UI_SYNC_PARK=1 stops when it parks, TOD_UI_SYNC_MAXMS=<n> */
 extern "C" int tod_menu_sync_on(void) { return s_in_menu_now; }
@@ -2107,6 +2108,7 @@ int main(int argc, char** argv)
     /* tod.ini first: it sets the environment variables everything below reads
      * (a variable already set in the environment wins over the file). */
     tod_settings_load(argc >= 1 ? argv[0] : NULL);
+    tod_logo_argv();      /* no launcher logo yet: the publisher logos (and the logo movie) play this start (ui/tod_logo.cpp) */
 #ifdef _WIN32
     pcores_setup();       /* TOD_PCORES: hybrid Intel CPUs run on the P-cores only (issue #10); may come from tod.ini */
     tod_crash_config();   /* crash116: TOD_MINIDUMP / TOD_CRASH_TEST (may come from tod.ini) */
@@ -2115,17 +2117,12 @@ int main(int argc, char** argv)
      * constructor, before main() and so before the line above: tod.ini never reached it. Now it is called here, after the .ini is in the environment. */
     anim_cap_init();
 
-    /* Installer: tod --install [--base <dir>] <disc>, tod --check <file>.
-     * Runs and exits before any of the runtime is touched. */
+    /* RACiT: the game is set up in the RACiT launcher, as A Crack in Time and Into the Nexus are (the player's
+     * disc image or dumped game folder, and EBOOT.elf), and the launcher starts tod.exe with that EBOOT.elf.
+     * Upstream's installer (tod --install / --check, Install.bat) is not part of this build. */
     if (argc >= 2 && argv[1][0] == '-' && argv[1][1] == '-') {
-        if (!strcmp(argv[1], "--check") && argc >= 3) return todsetup::check_cli(argv[2]);
-        if (!strcmp(argv[1], "--install")) {
-            int i = 2;
-            std::filesystem::path base = ".";
-            if (i + 1 < argc && !strcmp(argv[i], "--base")) { base = argv[i + 1]; i += 2; }
-            if (i < argc) return todsetup::install_cli(base, argv[i]);
-        }
-        todsetup::print_install_instructions(".");
+        startup_fail("Tools of Destruction is set up and started in the RACiT launcher: open it, pick Tools of "
+                     "Destruction in the game bar and follow Set up.");
         return 2;
     }
     if (argc < 2) {
@@ -2141,11 +2138,8 @@ int main(int argc, char** argv)
                 fprintf(stderr, "[boot] working folder set to the game's: %s\n", exe_dir.string().c_str());
         }
         if (!tod_files_in(".", &missing)) {
-            /* TODO(tod): an ImGui first-run wizard (dod3-recomp src/ui/ + third_party/imgui) instead of text. */
-            todsetup::print_install_instructions(".");
-            const std::string msg = "The game is not installed in this folder (or not completely): " + missing +
-                                    " is missing.\n\nRun Install.bat and choose your decrypted disc (European release "
-                                    "BCES00052). If you moved the game files, set PS3_VFS_ROOT in tod.ini.";
+            const std::string msg = "Start Tools of Destruction from the RACiT launcher: it sets the game up from your "
+                                    "own copy (USA disc, BCUS98127) and starts it.\n\n(Not found here: " + missing + ".)";
             startup_fail(msg.c_str());
             return 1;
         }
@@ -2155,7 +2149,7 @@ int main(int argc, char** argv)
     tod_timer_fix();                    /* opt out of Windows 11 timer-resolution throttling + 1 ms timer resolution */
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
 #endif
-    printf("=== Tools of Destruction Recompiled %s (BCES00052 1.00) ===\n", TOD_RELEASE_VERSION);
+    printf("=== Tools of Destruction Recompiled %s (BCUS98127 1.00) ===\n", TOD_RELEASE_VERSION);
     tod_update_check_start();           /* background, a few seconds at most; TOD_UPDATE_CHECK=0 = off */
 
     /* TODO(tod): runtime defaults for the title go here (SPURS/GCM tweaks found
@@ -2237,7 +2231,8 @@ int main(int argc, char** argv)
 
     uint32_t entry = ppu_load_elf(elf);
     if (!entry) {
-        const std::string msg = std::string("Could not load ") + elf + ". Run Install.bat again to remake it from your disc.";
+        const std::string msg = std::string("Could not load ") + elf + ". In the RACiT launcher, add your EBOOT.elf again "
+                                "(More > Your game).";
         startup_fail(msg.c_str());
         return 1;
     }
@@ -2248,7 +2243,7 @@ int main(int argc, char** argv)
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
     tod_level_streams_init();
     tod_mods_init();         /* mods\ folder: indexed once here (silent when there is none) */
-    /* The title id (BCES00052) from the disc's PARAM.SFO: cellGame's default is
+    /* The title id (BCUS98127) from the disc's PARAM.SFO: cellGame's default is
      * a placeholder (BLES00000), which the title saw in BootCheck/DataCheck and
      * the save directory prefix. */
     {

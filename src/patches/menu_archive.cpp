@@ -8,7 +8,7 @@
  * own file at start, into the mods folder (src/patches/mods.cpp), twice (disc copy and HDD copy, same bytes):
  *
  *   <mods>\PS3_GAME\USRDIR\packed\game\global_cached.psarc
- *   <mods>\game\BCES00052\USRDIR\packed\game\global_cached.psarc
+ *   <mods>\game\BCUS98127\USRDIR\packed\game\global_cached.psarc
  *   <mods>\global_cached.menu.stamp         size + hash of the original's TOC + script id + size of the output
  *
  * Same steps as menu_patch.py: entries found by NAME in the manifest (entry 0), chunk 0 of each built.dat replaced by the
@@ -266,7 +266,7 @@ void run(const fs::path& mods)
     if (!fs::is_regular_file(src, ec)) fail("original global_cached.psarc not found under " + root.string());
     const fs::path tail = fs::path("packed") / "game" / "global_cached.psarc";
     const fs::path first = mods / "PS3_GAME" / "USRDIR" / tail;
-    const fs::path second = mods / "game" / "BCES00052" / "USRDIR" / tail;
+    const fs::path second = mods / "game" / "BCUS98127" / "USRDIR" / tail;
     const fs::path stamp = mods / "global_cached.menu.stamp";
 
     Psarc s;

@@ -3,8 +3,8 @@
  * present (rsx_d3d12_set_overlay, ps3recomp libs/video/rsx_d3d12_engine.h), which
  * edits tod.ini and applies what can change while the game runs.
  *
- * Open / close:   F1 on the keyboard, or SELECT held for 2 s on the pad (Esc, Circle
- *                 or a tap of SELECT close it). F8 (screenshot) is not touched.
+ * Open / close:   F1 on the keyboard, the touchpad / PS / Guide button (RACiT), or SELECT held for 2 s on
+ *                 the pad (Esc, Circle, a tap of SELECT or the touchpad close it). F8 (screenshot) is not touched.
  * Input:          while it is open the window's keyboard and mouse messages are taken
  *                 here (the engine's window procedure asks us first) and port 0 reads
  *                 as an untouched pad (g_cellPad_input_block, cellPad.c), so nothing
@@ -74,6 +74,8 @@
 #include "settings.h"
 #include "input/key_bindings.h"
 #include "update/update_check.h"    /* 1.01: version, update check */
+#include "ui/tod_photo.h"              /* RACiT photo mode (the launcher's Photo mode mod) */
+extern "C" void tod_logo_install(void);   /* ui/tod_logo.cpp: launcher art */
 
 extern "C" {
 extern volatile int g_cellPad_input_block;     /* cellPad.c */
@@ -164,8 +166,9 @@ struct Row {
     int bind = -1;
 };
 
-enum { TAB_VIDEO, TAB_SYSTEM, TAB_CHEATS, TAB_CONTROLS, TAB_SOON, TAB_CREDITS, NTABS };
-const char* const kTabName[NTABS] = { "Video", "System", "Cheats", "Controls", "Coming soon", "Credits" };
+/* RACiT 12/11 (owner): a Controller tab, as in A Crack in Time and Into the Nexus: DualSense Plus (with its speaker) and the pad rows */
+enum { TAB_VIDEO, TAB_SYSTEM, TAB_CONTROLLER, TAB_CHEATS, TAB_CONTROLS, TAB_SOON, TAB_CREDITS, NTABS };
+const char* const kTabName[NTABS] = { "Video", "System", "Controller", "Cheats", "Controls", "Coming soon", "Credits" };
 
 std::vector<Row> s_rows;
 bool s_rows_init;
@@ -300,48 +303,81 @@ void init_rows()
     add({ "TOD_BAREFOOT", "Barefoot",
           "On: like the old days on Veldin, Ratchet goes barefoot, boots off (with the base suit, or Armor look: Hidden). Applies at the next start.",
           { { NULL, "Off" }, { "1", "On" } }, 0, false, TAB_SYSTEM });
+    if (tod_photo_enabled()) {   /* RACiT photo mode (the launcher's Photo mode mod) */
+        Row r{ NULL, "Photo mode", "A free camera, lens, filters and frames; the picture is saved as a PNG in the photos folder. "
+               "Also F2, or Select + R3 on a controller. Leave it with Esc or Circle.",
+               { { "1", "Open" } }, 0, true, TAB_SYSTEM };
+        r.cheat = 6;      /* an action button, like "Saves folder" */
+        r.running = r.saved = r.pending = 0;
+        add(r);
+    }
     {
         Row r{ NULL, "Saves folder", "Opens the folder that holds your saves in Explorer. PS3_SAVEDATA_ROOT in tod.ini moves it; "
-               "the layout (one BCES00052_SAVE_<n> folder per save) is the one RPCS3 uses.",
+               "the layout (one BCUS98127_SAVE_<n> folder per save) is the one RPCS3 uses.",
                { { "1", "Open" } }, 0, true, TAB_SYSTEM };
         r.cheat = 4;      /* an action button (not a cheat, not a setting) */
         r.running = r.saved = r.pending = 0;
         add(r);
     }
     {   /* 1.01: update_check.cpp */
-        Row r{ NULL, "Updates", "This is version " TOD_RELEASE_VERSION ". At start the game asks GitHub whether a newer release exists "
-               "(nothing is downloaded; TOD_UPDATE_CHECK = 0 in tod.ini turns it off). Opens the download page in the browser.",
-               { { "1", "Open download page" } }, 0, true, TAB_SYSTEM };
+        Row r{ NULL, "Updates", "This is version " TOD_RELEASE_VERSION " in the RACiT build for the USA disc. Updates come "
+               "through the RACiT launcher. The button opens the original project's releases on GitHub.",
+               { { "1", "Open original project" } }, 0, true, TAB_SYSTEM };
         r.cheat = 5;      /* an action button, like "Saves folder" */
         r.running = r.saved = r.pending = 0;
         add(r);
     }
 
-    /* DualSense (tod_dualsense.cpp): read live every quarter second; no effect without a DualSense. */
+    /* DualSense (tod_dualsense.cpp): read live every quarter second; no effect without a DualSense.
+     * RACiT: these rows are the DualSense Plus mod's (RACACIT_DUALSENSE_PLUS=1, the RACiT launcher's Settings > Controller,
+     * read at start): without it a DualSense is a plain pad and they are left out, as in the launcher. */
+    const bool ds_plus = [] { const char* e = getenv("RACACIT_DUALSENSE_PLUS"); return e && e[0] == '1'; }();
+    if (ds_plus) {
     add({ "TOD_DS_TRIGGERS", "DualSense adaptive triggers",
           "PS5 controller: the right trigger pushes back, clicks or buzzes like the weapon in Ratchet's hands (nothing in menus and cutscenes). Does nothing without a DualSense.",
-          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_SYSTEM });
-    s_rows.back().group = "Controller";
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
+    s_rows.back().group = "Controller: DualSense Plus";
     add({ "TOD_DS_TRIGGER_STRENGTH", "Trigger strength",
           "How hard the DualSense triggers push back and kick.",
-          { { NULL, "Full" }, { "75", "75 %" }, { "50", "50 %" }, { "25", "25 %" } }, 0, true, TAB_SYSTEM });
+          { { NULL, "Full" }, { "75", "75 %" }, { "50", "50 %" }, { "25", "25 %" } }, 0, true, TAB_CONTROLLER });
     add({ "TOD_DS_FIRE_R2", "Fire with R2 (DualSense)",
-          "DualSense: the right trigger fires and R1 does what R2 does on the PS3 pad (the on-screen prompts keep saying R1 for fire). Off: the PS3 layout.",
-          { { NULL, "On" }, { "0", "Off (R1)" } }, 0, true, TAB_SYSTEM });
+          "DualSense: the right trigger fires and R1 does what R2 does on the PS3 pad; the on-screen prompts follow. Off: the PS3 layout.",
+          { { NULL, "On" }, { "0", "Off (R1)" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_LIGHT", "Light bar",
+          "The DualSense light bar in Ratchet orange (TOD_DS_LIGHTBAR=r,g,b in tod.ini picks another colour). Off: dark.",
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_MOTION", "Motion sensors",
+          "The DualSense's motion sensors reach the game, which uses them where the PS3 used the SIXAXIS (the game's own SIXAXIS CONTROLS option). Off: the controller reads as held still.",
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_HAPTICS", "Haptic feedback",
+          "The rumble and a kick at every shot on the DualSense's haptic actuators, through its USB audio (cable only; over Bluetooth the rumble motors play). Off: the rumble motors.",
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_HAPTIC_STRENGTH", "Haptic strength",
+          "How strong the haptic feedback is.",
+          { { NULL, "Full" }, { "75", "75 %" }, { "50", "50 %" }, { "25", "25 %" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_SPEAKER", "Speaker: weapon sounds",
+          "Your weapon's shot sound also plays on the DualSense's speaker (cable only). Each weapon's sound is learned from its first shots in a level.",
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
+    add({ "TOD_DS_SPEAKER_VOLUME", "Speaker volume",
+          "How loud the weapon sounds are on the DualSense's speaker.",
+          { { "10", "10 %" }, { "20", "20 %" }, { NULL, "30 %" }, { "40", "40 %" }, { "50", "50 %" }, { "60", "60 %" },
+            { "70", "70 %" }, { "80", "80 %" }, { "90", "90 %" }, { "100", "100 %" } }, 0, true, TAB_CONTROLLER });   /* owner: default 30 % */
+    }
     add({ "TOD_PAD_SWAP_R1R2", "Swap R1/R2",
-          "On: R1 and R2 trade places on every controller (fire with the trigger). On a DualSense, Fire with R2 already does it. "
+          "On: R1 and R2 trade places on every controller (fire with the trigger); the on-screen prompts follow. On a DualSense with DualSense Plus, Fire with R2 already does it. "
           "Any button can also be moved with PAD_MAP in tod.ini (e.g. PAD_MAP=CROSS=SQUARE,SQUARE=CROSS).",
-          { { NULL, "Off" }, { "1", "On" } }, 0, true, TAB_SYSTEM });
+          { { NULL, "Off" }, { "1", "On" } }, 0, true, TAB_CONTROLLER });
+    s_rows.back().group = ds_plus ? "Any controller" : "Controller";
     add({ "TOD_PAD_SWAP_L1L2", "Swap L1/L2",
           "On: L1 and L2 trade places on every controller (zoom and strafe on the trigger).",
-          { { NULL, "Off" }, { "1", "On" } }, 0, true, TAB_SYSTEM });
+          { { NULL, "Off" }, { "1", "On" } }, 0, true, TAB_CONTROLLER });
     add({ "TOD_TELEPORT", "Teleport menu (F5)",
           "EXPERIMENTAL / debug: F5 opens a list of warp points of the current level and a level switcher (the level switch restarts the game on that level). Not for normal play.",
           { { NULL, "Off" }, { "1", "On" } }, 0, true, TAB_SYSTEM });
     s_rows.back().experimental = true;
     add({ "TOD_XB_TRIGGERS", "Xbox impulse triggers",
           "Xbox One / Series controller: the right trigger's motor kicks at every shot, like the weapon in Ratchet's hands. Strength: Trigger strength above. Does nothing on a controller without trigger motors.",
-          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_SYSTEM });
+          { { NULL, "On" }, { "0", "Off" } }, 0, true, TAB_CONTROLLER });
 
     /* Cheats: the commands are tod_cheat.cpp's. Toggles: Off/On; buttons: one choice. Greyed until a level runs. */
     auto toggle = [](const char* label, const char* desc, const char* on, const char* off, int state_id, const char* group) {
@@ -962,6 +998,8 @@ int overlay_message(void* hw, unsigned msg, uintptr_t wp, intptr_t lp, intptr_t*
     if (!s_cs_init) return 0;
     const bool open = s_open.load() || s_pick_on.load();
     const bool tp = s_tp_open.load();
+    if (!open && !tp && tod_photo_message(hw, msg, wp, lp, result)) return 1;   /* RACiT photo mode: F2, and everything while open */
+    if (tod_photo_active()) return 0;
     switch (msg) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -1204,18 +1242,30 @@ void style_setup(float k)
 {
     ImGuiStyle st;
     ImGui::StyleColorsDark(&st);
-    st.WindowRounding = 10.0f;
-    st.ChildRounding = 8.0f;
-    st.FrameRounding = 6.0f;
+    /* RACiT 12/11 (owner): the look of A Crack in Time's and Into the Nexus's Settings menu (rsx_host_ui.c): a square
+     * dark panel (16,18,26) with an orange accent bar (242,140,40), orange headings, the chosen row filled orange with
+     * dark text, values in light orange. */
+    st.WindowRounding = 0.0f;
+    st.ChildRounding = 0.0f;
+    st.FrameRounding = 0.0f;
+    st.ScrollbarRounding = 0.0f;
     st.WindowPadding = ImVec2(22, 18);
     st.ItemSpacing = ImVec2(10, 8);
-    st.Colors[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.07f, 0.10f, 0.94f);
+    st.Colors[ImGuiCol_WindowBg] = ImVec4(16 / 255.0f, 18 / 255.0f, 26 / 255.0f, 236 / 255.0f);
+    st.Colors[ImGuiCol_PopupBg] = ImVec4(16 / 255.0f, 18 / 255.0f, 26 / 255.0f, 245 / 255.0f);
     st.Colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_Border] = ImVec4(0.95f, 0.55f, 0.10f, 0.55f);
-    st.Colors[ImGuiCol_Button] = ImVec4(0.18f, 0.20f, 0.27f, 1.0f);
-    st.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.95f, 0.55f, 0.10f, 0.75f);
-    st.Colors[ImGuiCol_ButtonActive] = ImVec4(0.95f, 0.55f, 0.10f, 1.0f);
-    st.WindowBorderSize = 1.5f;
+    st.Colors[ImGuiCol_Border] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 0.0f);
+    st.Colors[ImGuiCol_Separator] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 90 / 255.0f);
+    st.Colors[ImGuiCol_Button] = ImVec4(40 / 255.0f, 44 / 255.0f, 58 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_ButtonHovered] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 0.75f);
+    st.Colors[ImGuiCol_ButtonActive] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_ScrollbarBg] = ImVec4(40 / 255.0f, 44 / 255.0f, 58 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 0.8f);
+    st.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(1.0f, 178 / 255.0f, 80 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_Text] = ImVec4(235 / 255.0f, 235 / 255.0f, 240 / 255.0f, 1.0f);
+    st.Colors[ImGuiCol_TextDisabled] = ImVec4(150 / 255.0f, 150 / 255.0f, 160 / 255.0f, 1.0f);
+    st.WindowBorderSize = 0.0f;
     st.ScaleAllSizes(k);
     st.FontSizeBase = 20.0f;
     st.FontScaleMain = k;
@@ -1328,6 +1378,7 @@ void change_value(Row& r, int dir)
     if (r.soon) return;
     if (r.ctl) { controls_change(r, dir); return; }     /* Controls tab (keys136) */
     if (r.cheat == 4) { open_saves_folder(); return; }
+    if (r.cheat == 6) { set_open(false); tod_photo_open(1, "F1 page"); return; }   /* RACiT photo mode */
     if (r.cheat == 5) { tod_update_open_page(); say("Opened the download page in the browser."); return; }
     if (r.cheat) { cheat_activate(r); return; }
     const int n = (int)r.choices.size();
@@ -1418,7 +1469,7 @@ void pad_actions(double t)
 void build_page(float W, float H, float k)
 {
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
-    bg->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 150));
+    bg->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(0, 0, 0, 120));   /* RACiT: the same dim as A Crack in Time's menu */
 
     const float pw = std::min(W - 40.0f * k, 980.0f * k), ph = std::min(H - 40.0f * k, 760.0f * k);
     ImGui::SetNextWindowPos(ImVec2(W * 0.5f, H * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -1428,31 +1479,47 @@ void build_page(float W, float H, float k)
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.62f, 0.16f, 1));
-    ImGui::TextUnformatted("SETTINGS");
+    {   /* RACiT: the accent bar along the top edge, then "Settings" and the page tabs on one line (A Crack in Time's menu) */
+        ImDrawList* wl = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        wl->AddRectFilled(wp, ImVec2(wp.x + pw, wp.y + 4.0f * k), IM_COL32(242, 140, 40, 255));
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 178 / 255.0f, 80 / 255.0f, 1));
+    ImGui::TextUnformatted("Settings");
     ImGui::PopStyleColor();
-    ImGui::SameLine();
-    ImGui::TextDisabled("  Ratchet & Clank: Tools of Destruction - port %s", TOD_RELEASE_VERSION);
+    {
+        ImDrawList* wl = ImGui::GetWindowDrawList();
+        const float lh = ImGui::GetTextLineHeight(), tpad = 8.0f * k;
+        ImGui::SameLine(0.0f, 30.0f * k);
+        for (int t = 0; t < NTABS; t++) {
+            if (t) ImGui::SameLine(0.0f, 14.0f * k);
+            const bool on = t == s_tab;
+            const ImVec2 tz = ImGui::CalcTextSize(kTabName[t]);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::PushID(1000 + t);
+            if (ImGui::InvisibleButton("##tab", ImVec2(tz.x + 2 * tpad, lh))) { s_tab = t; s_sel = 0; }
+            const bool hv = ImGui::IsItemHovered();
+            ImGui::PopID();
+            if (on) wl->AddRectFilled(ImVec2(p.x, p.y - 3.0f * k), ImVec2(p.x + tz.x + 2 * tpad, p.y + lh + 1.0f * k), IM_COL32(242, 140, 40, 230));
+            else if (hv) wl->AddRectFilled(ImVec2(p.x, p.y - 3.0f * k), ImVec2(p.x + tz.x + 2 * tpad, p.y + lh + 1.0f * k), IM_COL32(242, 140, 40, 50));
+            wl->AddText(ImVec2(p.x + tpad, p.y), on ? IM_COL32(20, 16, 10, 255) : IM_COL32(200, 200, 210, 255), kTabName[t]);
+        }
+        const char* sub = "L1 / R1 or Tab  page";
+        const float sw = ImGui::CalcTextSize(sub).x;
+        ImGui::SameLine();
+        if (ImGui::GetCursorPosX() + sw < ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x) {
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - sw);
+            ImGui::TextDisabled("%s", sub);
+        } else ImGui::NewLine();
+    }
+    ImGui::TextDisabled("Ratchet & Clank Future: Tools of Destruction  -  port %s", TOD_RELEASE_VERSION);
     if (tod_update_state() == 2) {      /* 1.01 */
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1), "   Version %s is available: System > Updates", tod_update_latest());
     }
     ImGui::Spacing();
 
-    /* tabs */
-    const float tabw = 118.0f * k;   /* 1.2: six tabs (Credits) plus the hint fit the page */
-    for (int t = 0; t < NTABS; t++) {
-        if (t) ImGui::SameLine();
-        const bool on = t == s_tab;
-        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.55f, 0.10f, 0.9f));
-        if (ImGui::Button(kTabName[t], ImVec2(tabw, 0))) { s_tab = t; s_sel = 0; }
-        if (on) ImGui::PopStyleColor();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("   L1/R1 or Tab");
-    ImGui::Separator();
-
-    const float footer_h = 120.0f * k;
+    const float footer_h = 150.0f * k;   /* RACiT: two hint lines */
     {   /* the Controls tab is long: it scrolls (wheel, scroll bar, or the selection moving); the others never do */
         static int last_tab = -1;
         if (last_tab != s_tab) { ImGui::SetNextWindowScroll(ImVec2(0, 0)); last_tab = s_tab; }
@@ -1483,9 +1550,11 @@ void build_page(float W, float H, float k)
     }
     for (int ri = 0; ri < (int)rows.size(); ri++) {
         Row& r = s_rows[rows[ri]];
-        if (r.group) {
+        if (r.group) {   /* RACiT: an orange heading over a thin orange line, as in A Crack in Time's menu */
             ImGui::Spacing();
-            ImGui::TextColored(ImVec4(0.7f, 0.8f, 1, 1), "%s", r.group);
+            ImGui::TextColored(ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 1), "%s", r.group);
+            const ImVec2 gp = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(gp.x, gp.y - 2.0f * k), ImVec2(gp.x + rw, gp.y - 0.5f * k), IM_COL32(242, 140, 40, 90));
             ImGui::Spacing();
         }
         const bool grey = r.cheat && r.cheat != 4 && r.cheat != 5 && !r.ctl && !in_game;      /* a cheat with no level running: shown, inert */
@@ -1503,9 +1572,10 @@ void build_page(float W, float H, float k)
         if (selected && s_scroll_follow && !ImGui::IsRectVisible(p, ImVec2(p.x + rw, p.y + rh))) ImGui::SetScrollHereY(0.5f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         if (hov && mouse_moved && !r.soon) s_sel = my;
-        if (selected) dl->AddRectFilled(p, ImVec2(p.x + rw, p.y + rh), IM_COL32(240, 140, 25, 70), 6.0f * k);
-        else if (hov && !r.soon) dl->AddRectFilled(p, ImVec2(p.x + rw, p.y + rh), IM_COL32(255, 255, 255, 18), 6.0f * k);
-        const ImU32 txt = ((r.soon && !r.info) || grey) ? IM_COL32(120, 125, 140, 255) : IM_COL32(235, 238, 245, 255);
+        if (selected) dl->AddRectFilled(ImVec2(p.x, p.y + 1.0f * k), ImVec2(p.x + rw, p.y + rh - 1.0f * k), IM_COL32(242, 140, 40, 230));
+        else if (hov && !r.soon) dl->AddRectFilled(p, ImVec2(p.x + rw, p.y + rh), IM_COL32(242, 140, 40, 40));
+        const ImU32 dark = IM_COL32(20, 16, 10, 255);   /* RACiT: text on the orange row */
+        const ImU32 txt = selected ? dark : ((r.soon && !r.info) || grey) ? IM_COL32(110, 110, 120, 255) : IM_COL32(235, 235, 240, 255);
         const float ty = p.y + (rh - ImGui::GetFontSize()) * 0.5f;
         dl->AddText(ImVec2(p.x + 14.0f * k, ty), txt, r.label);
         if (r.experimental) {
@@ -1513,37 +1583,36 @@ void build_page(float W, float H, float k)
             const float fs = ImGui::GetFontSize() * 0.72f;
             const float tw = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, "EXPERIMENTAL").x;
             const float tt = p.y + (rh - fs) * 0.5f;
-            dl->AddRect(ImVec2(lx - 4.0f * k, tt - 2.0f * k), ImVec2(lx + tw + 4.0f * k, tt + fs + 2.0f * k), IM_COL32(255, 170, 60, 200), 3.0f * k);
-            dl->AddText(ImGui::GetFont(), fs, ImVec2(lx, tt), IM_COL32(255, 170, 60, 255), "EXPERIMENTAL");
+            const ImU32 ec = selected ? dark : IM_COL32(255, 170, 60, 255);
+            dl->AddRect(ImVec2(lx - 4.0f * k, tt - 2.0f * k), ImVec2(lx + tw + 4.0f * k, tt + fs + 2.0f * k), ec, 0.0f);
+            dl->AddText(ImGui::GetFont(), fs, ImVec2(lx, tt), ec, "EXPERIMENTAL");
         }
         if (selected || hov) desc = r.desc;
         if (selected && r.desc) desc = r.desc;
         if (!r.soon) {
             const std::string vt = r.ctl ? controls_value_text(r) : value_text(r, r.pending);
             const bool changed = r.pending != r.saved;
-            const ImU32 vc = changed ? IM_COL32(255, 205, 80, 255)
-                                     : (r.cheat == 1 && r.pending == 1 && !grey) ? IM_COL32(130, 225, 130, 255) : txt;
+            const ImU32 vc = selected ? dark : grey ? txt : changed ? IM_COL32(255, 235, 120, 255)
+                                     : (r.cheat == 1 && r.pending == 1) ? IM_COL32(130, 225, 130, 255) : IM_COL32(255, 205, 140, 255);
             const float vw = ImGui::CalcTextSize(vt.c_str()).x;
             const float colw = 330.0f * k;
             const float cx = p.x + rw - 20.0f * k - colw * 0.5f;
             dl->AddText(ImVec2(cx - vw * 0.5f, ty), vc, vt.c_str());
             const float ay = p.y + rh * 0.5f, ah = 8.0f * k;
             const ImVec2 lc(cx - colw * 0.5f + 10.0f * k, ay), rc(cx + colw * 0.5f - 10.0f * k, ay);
-            if (r.cheat == 2 || r.cheat == 4 || r.cheat == 5 || r.ctl == 1 || r.ctl == 3) {      /* a button (or a key binding): a pill round the word, no arrows */
+            if (r.cheat == 2 || r.cheat == 4 || r.cheat == 5 || r.cheat == 6 || r.ctl == 1 || r.ctl == 3) {      /* a button (or a key binding): a pill round the word, no arrows */
                 const float pad = 14.0f * k;
                 dl->AddRect(ImVec2(cx - vw * 0.5f - pad, p.y + 3.0f * k), ImVec2(cx + vw * 0.5f + pad, p.y + rh - 3.0f * k),
-                            grey ? IM_COL32(90, 95, 110, 255) : selected ? IM_COL32(255, 200, 90, 255) : IM_COL32(150, 155, 170, 255),
-                            6.0f * k, 0, 1.5f * k);
-            } else {
-                dl->AddTriangleFilled(ImVec2(lc.x + ah, lc.y - ah), ImVec2(lc.x + ah, lc.y + ah), ImVec2(lc.x - ah * 0.6f, lc.y),
-                                      selected ? IM_COL32(255, 200, 90, 255) : IM_COL32(150, 155, 170, 255));
-                dl->AddTriangleFilled(ImVec2(rc.x - ah, rc.y - ah), ImVec2(rc.x - ah, rc.y + ah), ImVec2(rc.x + ah * 0.6f, rc.y),
-                                      selected ? IM_COL32(255, 200, 90, 255) : IM_COL32(150, 155, 170, 255));
+                            grey ? IM_COL32(90, 95, 110, 255) : selected ? dark : IM_COL32(150, 150, 160, 255),
+                            0.0f, 0, 1.5f * k);
+            } else if (selected) {   /* RACiT: the < and > of A Crack in Time's menu, on the chosen row only */
+                dl->AddTriangleFilled(ImVec2(lc.x + ah, lc.y - ah), ImVec2(lc.x + ah, lc.y + ah), ImVec2(lc.x - ah * 0.6f, lc.y), dark);
+                dl->AddTriangleFilled(ImVec2(rc.x - ah, rc.y - ah), ImVec2(rc.x - ah, rc.y + ah), ImVec2(rc.x + ah * 0.6f, rc.y), dark);
             }
             if (!r.live) {
                 const char* tag = "restart";
                 dl->AddText(ImVec2(p.x + rw - 20.0f * k - colw - ImGui::CalcTextSize(tag).x - 10.0f * k, ty),
-                            IM_COL32(150, 130, 90, 255), tag);
+                            selected ? IM_COL32(70, 45, 15, 255) : IM_COL32(150, 130, 90, 255), tag);
             }
             if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                 const float mx = ImGui::GetIO().MousePos.x;
@@ -1568,7 +1637,7 @@ void build_page(float W, float H, float k)
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
     ImGui::TextDisabled("%s", desc);
     ImGui::PopTextWrapPos();
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 78.0f * k - ImGui::GetStyle().WindowPadding.y);
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 108.0f * k - ImGui::GetStyle().WindowPadding.y);
     if (now_s() < s_status_until) ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1), "%s", s_status.c_str());
     else if (dirty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Unapplied changes");
     else ImGui::TextUnformatted(" ");
@@ -1578,17 +1647,24 @@ void build_page(float W, float H, float k)
     for (int i = 0; i < 3; i++) {
         if (i) ImGui::SameLine();
         const bool sel = s_sel == fb[i].sel;
-        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.55f, 0.10f, 0.9f));
+        if (sel) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 0.9f));
+                   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(20 / 255.0f, 16 / 255.0f, 10 / 255.0f, 1)); }
         if (ImGui::Button(fb[i].t, ImVec2(210.0f * k, 0))) {
             s_sel = fb[i].sel;
             do_act(A_ACCEPT);
         }
         if (ImGui::IsItemHovered() && mouse_moved) s_sel = fb[i].sel;
-        if (sel) ImGui::PopStyleColor();
+        if (sel) ImGui::PopStyleColor(2);
     }
     ImGui::SameLine();
     if (ImGui::Button("Close", ImVec2(110.0f * k, 0))) set_open(false);
-    ImGui::TextDisabled("Keyboard: arrows, Enter, Tab, Esc/F1 closes   Pad: cross changes, circle closes, square applies, triangle discards");
+    {   /* RACiT: the hints centred under the panel, as in A Crack in Time's menu */
+        const char* h1 = "Up/Down  choose     Left/Right  change     Enter / Cross  select     Square  apply     Triangle  discard";
+        const char* h2 = "Tab / L1 R1  page     Esc / F1 / Circle / touchpad  close";
+        const float ww = ImGui::GetWindowWidth();
+        ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h1).x) * 0.5f)); ImGui::TextDisabled("%s", h1);
+        ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h2).x) * 0.5f)); ImGui::TextDisabled("%s", h2);
+    }
     ImGui::End();
 }
 
@@ -1714,7 +1790,7 @@ void update_notice_draw(float H, float k)
 {
     char l1[96], l2[160];
     snprintf(l1, sizeof l1, "UPDATE AVAILABLE: version %s (you have %s)", tod_update_latest(), TOD_RELEASE_VERSION);
-    snprintf(l2, sizeof l2, "Close the game and run Update.bat in the game folder, or open F1 > System > Updates");
+    snprintf(l2, sizeof l2, "Close the game: the RACiT launcher installs updates");
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     ImFont* f = ImGui::GetFont();
     const float s1 = ImGui::GetFontSize() * 1.45f, s2 = ImGui::GetFontSize() * 1.05f;
@@ -1729,40 +1805,49 @@ void update_notice_draw(float H, float k)
 }
 
 /* 1.01: the port's version, bottom-right, while no level is loaded (title screen, main menu, loading).
+ * RACiT 12/11 (owner): bottom-left, with the RACiT build's own line under it ("0.1 version from DREX"), and only while
+ * the game boots, until the title screen's menu comes up.
  * TOD_VERSION_TAG=0 hides it. */
 bool version_tag_on()
 {
     static int on = -1;
     if (on < 0) { const char* e = getenv("TOD_VERSION_TAG"); on = !(e && e[0] == '0'); }
     /* not tod_hero_handle() == 0: without cheats armed the hero is often not found in a level, so the tag stayed on in play */
-    return on && tod_no_level_yet() && tod_hero_handle() == 0;
+    /* RACiT 12/11 (owner): the loading screens before the title screen only, not the title screen itself: off for good
+     * once the main menu bar has been seen (tod_fe_quit_state, the frontend handler's per-frame hook). */
+    static bool title_seen = false;
+    if (!title_seen) { int n = 0; float x = 0, y = 0; if (tod_fe_quit_state(&n, &x, &y) != 0) title_seen = true; }
+    return on && !title_seen && tod_no_level_yet() && tod_hero_handle() == 0;
 }
 
 void version_tag_draw(float W, float H, float k)
 {
     static const char kLine[] = "TOOLS OF DESTRUCTION RECOMPILED " TOD_RELEASE_VERSION;
+    static const char kLine2[] = "0.1 VERSION FROM DREX";   /* RACiT 12/11: the RACiT build's version, under the port's */
     ImDrawList* dl = ImGui::GetForegroundDrawList();
+    /* above the black band of the letterbox (the game's picture is 1280x704, a little wider than 16:9) */
+    const float pic_h = W * 704.0f / 1280.0f, band = pic_h < H ? (H - pic_h) * 0.5f : 0.0f;
     if (gf_ok(0)) {   /* alert10: the game's own font (the rounded face of its menus and boxes) */
-        const float px = 30.0f * k, margin = 14.0f * k;
-        const float w = gf_width(0, px, kLine);
-        const float pic_h = W * 704.0f / 1280.0f, band = pic_h < H ? (H - pic_h) * 0.5f : 0.0f;
-        const ImVec2 at(W - margin - w, H - band - margin - px * 0.85f);
+        const float px = 30.0f * k, px2 = 24.0f * k, margin = 14.0f * k, gap = 5.0f * k;
+        const ImVec2 at2(margin, H - band - margin - px2 * 0.85f), at(margin, at2.y - gap - px * 0.85f);
         gf_text(dl, 0, px, ImVec2(at.x + 1.5f * k, at.y + 1.5f * k), IM_COL32(0, 0, 0, 120), kLine);
         gf_text(dl, 0, px, at, IM_COL32(225, 225, 225, 135), kLine);
+        gf_text(dl, 0, px2, ImVec2(at2.x + 1.5f * k, at2.y + 1.5f * k), IM_COL32(0, 0, 0, 120), kLine2);
+        gf_text(dl, 0, px2, at2, IM_COL32(225, 225, 225, 135), kLine2);
         return;
     }
     ImFont* f = s_tag_font ? s_tag_font : ImGui::GetFont();
-    const float size = 21.0f * k, margin = 14.0f * k;
-    const ImVec2 sz = f->CalcTextSizeA(size, FLT_MAX, 0.0f, kLine);
-    /* above the black band of the letterbox (the game's picture is 1280x704, a little wider than 16:9) */
-    const float pic_h = W * 704.0f / 1280.0f;
-    const float band = pic_h < H ? (H - pic_h) * 0.5f : 0.0f;
-    const ImVec2 at(W - margin - sz.x, H - band - margin - sz.y);
+    const float size = 21.0f * k, size2 = 17.0f * k, margin = 14.0f * k, gap = 4.0f * k;
+    const ImVec2 sz = f->CalcTextSizeA(size, FLT_MAX, 0.0f, kLine), sz2 = f->CalcTextSizeA(size2, FLT_MAX, 0.0f, kLine2);
+    const ImVec2 at2(margin, H - band - margin - sz2.y), at(margin, at2.y - gap - sz.y);
     const float b = s_tag_font ? 0.7f * k : 0.0f;      /* a second pass a hair to the right: a bolder weight */
-    dl->AddText(f, size, ImVec2(at.x + 1.5f * k, at.y + 1.5f * k), IM_COL32(0, 0, 0, 110), kLine);   /* shadow */
-    if (b > 0) dl->AddText(f, size, ImVec2(at.x + 1.5f * k + b, at.y + 1.5f * k), IM_COL32(0, 0, 0, 110), kLine);
-    dl->AddText(f, size, at, IM_COL32(225, 225, 225, 125), kLine);      /* see-through: it must not compete with the menu */
-    if (b > 0) dl->AddText(f, size, ImVec2(at.x + b, at.y), IM_COL32(225, 225, 225, 125), kLine);
+    const struct { const char* s; float size; ImVec2 at; } L[2] = { { kLine, size, at }, { kLine2, size2, at2 } };
+    for (const auto& l : L) {
+        dl->AddText(f, l.size, ImVec2(l.at.x + 1.5f * k, l.at.y + 1.5f * k), IM_COL32(0, 0, 0, 110), l.s);   /* shadow */
+        if (b > 0) dl->AddText(f, l.size, ImVec2(l.at.x + 1.5f * k + b, l.at.y + 1.5f * k), IM_COL32(0, 0, 0, 110), l.s);
+        dl->AddText(f, l.size, l.at, IM_COL32(225, 225, 225, 125), l.s);      /* see-through: it must not compete with the menu */
+        if (b > 0) dl->AddText(f, l.size, ImVec2(l.at.x + b, l.at.y), IM_COL32(225, 225, 225, 125), l.s);
+    }
 }
 
 /* 10/11, issue #25 point 2: SELECT / BACK under the pause menu's lists, laid out like the game's own hints of the MISSION page
@@ -2297,7 +2382,8 @@ void overlay_render(void* devp, void* queuep, void* listp, uint64_t rtv, unsigne
     const bool mq = tod_fe_quit_state(&mq_n, &mq_x, &mq_y) != 0;   /* alert10: QUIT on the main menu bar */
     const bool ph = tod_pause_hint_state() != 0;                  /* 10/11: hints under the pause lists (#25) */
     const bool cl = combat_log_on();                              /* 10/11: TOD_COMBAT_LOG=2 */
-    if (!s_open.load() && !cm && !un && !vt && !pk && !s_tp_open.load() && !mq && !ph && !cl) return;
+    const bool pm = tod_photo_visible() != 0;                     /* RACiT photo mode: its panel, frame and notices */
+    if (!s_open.load() && !cm && !un && !vt && !pk && !s_tp_open.load() && !mq && !ph && !cl && !pm) return;
     if (!ensure_ready(devp, queuep, frames, w, h)) return;
     ImGuiIO& io = ImGui::GetIO();
     const float k = std::max(0.75f, std::min(3.0f, (float)h / 1080.0f));
@@ -2332,20 +2418,22 @@ void overlay_render(void* devp, void* queuep, void* listp, uint64_t rtv, unsigne
     const bool open = s_open.load() && !s_pick_on.load();     /* may have been closed by an action above */
     const bool pkd = s_pick_on.load();
     const bool tpo = s_tp_open.load() && !open && !pkd;
-    if (!open && !cm && !un && !vt && !pkd && !tpo && !mq && !ph && !cl) return;
+    const bool pma = tod_photo_active() != 0;
+    if (!open && !cm && !un && !vt && !pkd && !tpo && !mq && !ph && !cl && !pm) return;
 
     ID3D12GraphicsCommandList* list = (ID3D12GraphicsCommandList*)listp;
     ImGui_ImplDX12_NewFrame();
     ImGui::NewFrame();
     if (open) build_page((float)w, (float)h, k);
     if (tpo) build_teleport((float)w, (float)h, k);
-    if (mq && !open) main_quit_draw((float)w, (float)h);   /* first: the picker's dimming covers it like the game's items (sp1) */
-    if (ph && !open && !pkd) pause_hint_draw((float)w, (float)h);
-    if (cl && !open && !pkd) combat_log_draw((float)w, (float)h);
+    if (mq && !open && !pma) main_quit_draw((float)w, (float)h);   /* first: the picker's dimming covers it like the game's items (sp1) */
+    if (ph && !open && !pkd && !pma) pause_hint_draw((float)w, (float)h);
+    if (cl && !open && !pkd && !pma) combat_log_draw((float)w, (float)h);
+    if (pm && !open && !pkd) tod_photo_draw((float)w, (float)h, k);
     if (pkd) { build_picker((float)w, (float)h, k); s_pick_drawn.store(GetTickCount64()); }
     if (cm) fps_draw((float)w, k);
-    if (un && !open && !pkd) update_notice_draw((float)h, k);
-    if (vt && !open && !pkd) version_tag_draw((float)w, (float)h, k);
+    if (un && !open && !pkd && !pma) update_notice_draw((float)h, k);
+    if (vt && !open && !pkd && !pma) version_tag_draw((float)w, (float)h, k);
     ImGui::Render();
     D3D12_CPU_DESCRIPTOR_HANDLE rt; rt.ptr = (SIZE_T)rtv;
     list->OMSetRenderTargets(1, &rt, FALSE, NULL);
@@ -2366,10 +2454,23 @@ extern "C" float tod_esci_w720(void)
 
 /* The pad poll (host_input.cpp), once per poll: the real pad's buttons. Opens the page
  * after SELECT is held for 2 s; the buttons feed the page while it is open. */
+extern "C" int cellPad_host_pad0_menu_button(void);   /* cellPad.c: touchpad click / PS / Guide of port 0 */
 extern "C" void tod_overlay_pad_feed(uint32_t real_buttons)
 {
     if (!s_cs_init) return;
     s_pad.store(real_buttons);
+    {   /* RACiT 12/11 (owner): the touchpad (or the PS / Guide button) opens and closes the page, as in A Crack in Time and
+         * Into the Nexus. On the press only, and not again within 400 ms (ACiT v82: one click read as two toggled twice). */
+        static bool was = false; static ULONGLONG last = 0;
+        const bool down = cellPad_host_pad0_menu_button() != 0;
+        if (down && !was && !s_pick_on.load() && !tod_photo_active() && GetTickCount64() - last > 400) {
+            last = GetTickCount64();
+            const bool open = !s_open.load();
+            fprintf(stderr, "[overlay] touchpad / PS button: %s\n", open ? "open" : "close");
+            set_open(open);
+        }
+        was = down;
+    }
     static ULONGLONG since;
     static bool fired;
     if (s_pick_hold && !s_pick_on.load()) {      /* the picker just closed: the game stays blind until the buttons are up */
@@ -2380,6 +2481,7 @@ extern "C" void tod_overlay_pad_feed(uint32_t real_buttons)
     }
     if (s_pick_on.load()) { since = 0; fired = false; return; }
     if (s_open.load()) { since = 0; fired = false; return; }
+    if (tod_photo_active()) { since = 0; fired = true; return; }   /* RACiT photo mode: Select there is nothing (held after Select + R3) */
     if (!(real_buttons & CELL_PAD_CTRL_SELECT)) { since = 0; fired = false; return; }
     const ULONGLONG now = GetTickCount64();
     if (!since) since = now;
@@ -2540,6 +2642,8 @@ extern "C" void tod_overlay_init(void)
     o.message = overlay_message;
     o.render = overlay_render;
     rsx_d3d12_set_overlay(&o);
+    tod_photo_install();   /* RACiT photo mode: the engine's photo pass (with RACACIT_PHOTO_MODE=1) */
+    tod_logo_install();    /* RACiT launcher art: the title logo from the boot movie, once */
     { const char* sp = getenv("TOD_SAVE_PICKER"); if (!(sp && sp[0] == '0')) cellSaveData_set_pick_hook(pick_hook); }
     fprintf(stderr, "[overlay] settings page: F1 or SELECT held 2 s\n");
 }

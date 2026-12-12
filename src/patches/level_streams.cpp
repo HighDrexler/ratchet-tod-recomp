@@ -1,7 +1,7 @@
 /* Level music/ambience streams: /built/levels/<level>/streaming_sound.dat.
  *
  * FACTS (log\aud101, 03/11): the game opens
- *   /dev_hdd0/game/BCES00052/USRDIR/built/levels/<level>/streaming_sound.dat
+ *   /dev_hdd0/game/BCUS98127/USRDIR/built/levels/<level>/streaming_sound.dat
  * (twice per level), gets ENOENT and then NEVER reads that entry from
  * packed/levels/<level>/level_uncached.psarc: with the file missing there is no
  * streaming read at all after the level load. When the same bytes (the psarc entry, stored
@@ -114,8 +114,11 @@ int level_stream_fallback(const char* guest, char* host_path, size_t cap)
     /* the disc: <root>/PS3_GAME/USRDIR/packed/levels/<level>/level_uncached.psarc; the failed host path is
      * "<root>/game/<title>/USRDIR/...", so the disc root is what precedes "/game/<title>". */
     const std::string hp(host_path);
-    const size_t g = hp.find("/game/BCES");
-    const std::string root = g == std::string::npos ? "game/disc" : hp.substr(0, g);
+    const size_t g = hp.find("/game/BCUS");
+    std::string root = g == std::string::npos ? "game/disc" : hp.substr(0, g);
+    /* RACiT launcher: the hard drive is its own folder (PS3_HDD0_ROOT), not inside the disc folder, so the
+     * failed path says nothing about the disc: take the disc root itself (PS3_VFS_ROOT). */
+    { const char* h0 = getenv("PS3_HDD0_ROOT"), *vr = getenv("PS3_VFS_ROOT"); if (h0 && *h0 && vr && *vr) root = vr; }
     const std::string psarc = root + "/PS3_GAME/USRDIR/packed/levels/" + level + "/level_uncached.psarc";
     const std::string want = "/built/levels/" + level + "/" + file;
     const char* cd = getenv("TOD_LEVEL_STREAMS_DIR");

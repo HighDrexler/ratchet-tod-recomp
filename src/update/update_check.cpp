@@ -136,7 +136,9 @@ DWORD WINAPI check_thread(LPVOID)
 extern "C" void tod_update_check_start(void)
 {
     const char* e = getenv("TOD_UPDATE_CHECK");
-    if (e && e[0] == '0') { fprintf(stderr, "[update] check off (TOD_UPDATE_CHECK=0)\n"); return; }
+    /* RACiT (US disc build): the upstream releases are built for the European disc, so the check is off unless
+     * TOD_UPDATE_CHECK=1; the RACiT launcher updates this build. */
+    if (!e || e[0] != '1') { fprintf(stderr, "[update] check off (US disc build; TOD_UPDATE_CHECK=1 to check upstream)\n"); return; }
     if (s_started.exchange(true)) return;
     HANDLE h = CreateThread(NULL, 0, check_thread, NULL, 0, NULL);
     if (h) {

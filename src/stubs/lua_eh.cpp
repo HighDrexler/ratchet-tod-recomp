@@ -1,17 +1,17 @@
 /*
  * Lua error handling (setjmp/longjmp) for the lifted PPU code.
  *
- * Why: the engine embeds Lua 5.1. luaD_rawrunprotected = EBOOT 0x671A28
- * (links lj into L->errorJmp @L+0x50, setjmp via PLT 0x59E3D8 -> 0x826790, calls f(L,ud),
- * unlinks), luaD_throw = 0x671AB8 (status -> lj+0x224, longjmp via PLT 0x59DBB8 -> 0x8268B4,
- * else exit(1) at 0x671B1C). The lifted longjmp (0x8268B4) restores r1/lr/r13-r31 and does
+ * Why: the engine embeds Lua 5.1. luaD_rawrunprotected = EBOOT 0x671CA8
+ * (links lj into L->errorJmp @L+0x50, setjmp via PLT 0x59E630 -> 0x826A10, calls f(L,ud),
+ * unlinks), luaD_throw = 0x671D38 (status -> lj+0x224, longjmp via PLT 0x59DE10 -> 0x826B34,
+ * else exit(1) at 0x671D9C). The lifted longjmp (0x826B34) restores r1/lr/r13-r31 and does
  * `blr` = a plain C return to its CALLER, not to the setjmp site, so the first Lua error ever
  * raised (even one the game pcall()s) falls through luaD_throw into
- * "lwz r6,0x10(r3) ... bctrl" with r3 = 1 (null-read at 0x11/0x28, null-call at lr 0x671B14,
+ * "lwz r6,0x10(r3) ... bctrl" with r3 = 1 (null-read at 0x11/0x28, null-call at lr 0x671D94,
  * sys_process_exit(code=1)). Seen in metropolis and cobalia with -level.
  *
  * Fix: natively replace luaD_rawrunprotected (try/catch) and longjmp (C++ throw). Needs the PPU
- * lift redone with   --hook 0x671A28 --hook 0x8268B4 --weak   (ppu_lifter.py: the original
+ * lift redone with   --hook 0x671CA8 --hook 0x826B34 --weak   (ppu_lifter.py: the original
  * bodies become func_XXXXXXXX_lifted, func_XXXXXXXX is then supplied here; --weak is not even
  * needed if the hooked names are just not defined twice -- hooks emit only the _lifted name).
  *
@@ -32,8 +32,8 @@ void ps3_indirect_call(ppu_context* ctx);
 int* ps3_ppu_dispatch_depth_slot(void);
 extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 }
-void func_00671A28_lifted(ppu_context* ctx);   /* unused fallback, kept for symmetry */
-void func_008268B4_lifted(ppu_context* ctx);
+void func_00671CA8_lifted(ppu_context* ctx);   /* unused fallback, kept for symmetry */
+void func_00826B34_lifted(ppu_context* ctx);
 
 namespace {
 
@@ -92,7 +92,7 @@ void dump_error(uint32_t L, uint32_t buf, uint32_t status, const GuestLongjmp& e
 /* jmp_buf EAs of the active native setjmp frames on this host thread (innermost last). */
 thread_local std::vector<uint32_t> t_frames;
 
-inline uint32_t align16(uint32_t a) { return (a + 0xFu) & ~0xFu; }   /* what 0x826790 does */
+inline uint32_t align16(uint32_t a) { return (a + 0xFu) & ~0xFu; }   /* what 0x826A10 does */
 
 struct Saved {
     uint64_t gpr[32];
@@ -116,7 +116,7 @@ struct Saved {
 } // namespace
 
 /* int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)   r3=L r4=f(OPD ptr) r5=ud -> r3 status */
-void func_00671A28(ppu_context* ctx)
+void func_00671CA8(ppu_context* ctx)
 {
     const uint32_t L  = (uint32_t)ctx->gpr[3];
     const uint32_t f  = (uint32_t)ctx->gpr[4];
@@ -142,7 +142,7 @@ void func_00671A28(ppu_context* ctx)
         ctx->gpr[3] = L; ctx->gpr[4] = ud;
         ctx->ctr = vm_read32(f);
         ctx->gpr[2] = vm_read32(f + 4);
-        ctx->lr = 0x00671A90;
+        ctx->lr = 0x00671D10;
         ps3_indirect_call(ctx);                            /* f(L, ud) */
         status = vm_read32(nsp + 0x294);                   /* normally still 0 */
     } catch (const GuestLongjmp& e) {
@@ -168,8 +168,8 @@ void func_00671A28(ppu_context* ctx)
 }
 
 /* void longjmp(jmp_buf buf, int val)  r3=buf r4=val. Non-local only for buffers a native
- * func_00671A28 frame owns; anything else keeps the lifted (broken-by-design) behaviour. */
-void func_008268B4(ppu_context* ctx)
+ * func_00671CA8 frame owns; anything else keeps the lifted (broken-by-design) behaviour. */
+void func_00826B34(ppu_context* ctx)
 {
     const uint32_t buf = align16((uint32_t)ctx->gpr[3]);
     for (size_t i = t_frames.size(); i-- > 0; ) {
@@ -180,5 +180,5 @@ void func_008268B4(ppu_context* ctx)
             throw GuestLongjmp{ buf, ctx->gpr[4], (uint32_t)ctx->lr, (uint32_t)ctx->gpr[1] };
         }
     }
-    func_008268B4_lifted(ctx);
+    func_00826B34_lifted(ctx);
 }

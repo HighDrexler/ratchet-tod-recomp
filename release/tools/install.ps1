@@ -3,7 +3,7 @@
 
   Install.bat starts this. It asks for your own DECRYPTED disc (a .iso or the folder that
   holds PS3_GAME) and a game language, then calls tod_setup.exe, which checks the disc
-  (Title ID BCES00052, version 01.00, SHA-256 of EBOOT.BIN), copies it into game\disc and
+  (Title ID BCUS98127, EBOOT version 01.00, SHA-256 of EBOOT.BIN), copies it into game\disc and
   makes elf\EBOOT.ELF from its EBOOT.BIN. The language goes into tod.ini (PS3_LANG).
 
   Without arguments: a small window. With -Source: no window (for scripts and tests).
@@ -28,7 +28,7 @@ $setup = Join-Path $root 'tod_setup.exe'
 $ini = Join-Path $root 'tod.ini'
 $title = 'Ratchet & Clank: Tools of Destruction Recompiled - Setup'
 
-# Language list: what the EU disc (BCES00052) carries (En Ja Fr De Es It Nl Pt Sv No Da Fi Zh Ko).
+# Language list: what the US disc (BCUS98127) carries, the same as the EU disc (En Ja Fr De Es It Nl Pt Sv No Da Fi Zh Ko).
 $languages = [ordered]@{
     'English (US)'          = 'english'
     'English (UK)'          = 'english_gb'
@@ -188,7 +188,7 @@ function New-Label($text, $x, $y, $w, $h) {
 $h = New-Label 'Ratchet & Clank: Tools of Destruction Recompiled  1.01' 16 12 608 24
 $h.Font = New-Object Drawing.Font('Segoe UI', 12, [Drawing.FontStyle]::Bold)
 $null = New-Label ("Nothing of the game is included: this copies YOUR disc into this folder.`r`n" +
-    "You need the European release (BCES00052, v1.00) as a DECRYPTED .iso, or the folder that holds PS3_GAME.") 16 42 608 40
+    "You need the US release (BCUS98127) as a DECRYPTED .iso, or the folder that holds PS3_GAME.") 16 42 608 40
 
 $null = New-Label 'Your disc (decrypted .iso or folder):' 16 92 400 18
 $tbSrc = New-Object Windows.Forms.TextBox
@@ -262,7 +262,7 @@ function Check-Source {
 $btIso.Add_Click({
     $d = New-Object Windows.Forms.OpenFileDialog
     $d.Filter = 'Decrypted PS3 disc image (*.iso)|*.iso|All files (*.*)|*.*'
-    $d.Title = 'Choose the decrypted .iso of BCES00052'
+    $d.Title = 'Choose the decrypted .iso of BCUS98127'
     if ($d.ShowDialog() -eq 'OK') { $tbSrc.Text = $d.FileName; Check-Source }
 })
 $btDir.Add_Click({

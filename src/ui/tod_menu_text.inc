@@ -40,6 +40,12 @@ const TxItem kTxEn[] = {
     {119,"DualSense: trigger feel like the weapon in hand. Needs a DualSense."},
     {120,"How hard the DualSense triggers push back."},
     {121,"DualSense: fire with R2 (R1 does what R2 did). OFF = PS3 layout."},
+    /* RACiT: the DualSense Plus rows (shown only with the mod on, see kRowTab) */
+    {96,"LIGHT BAR:"},{97,"MOTION SENSORS:"},{98,"HAPTIC FEEDBACK:"},{99,"HAPTIC STRENGTH:"},
+    {136,"DualSense Plus: the light bar in Ratchet orange. OFF: dark."},
+    {137,"DualSense Plus: the controller's motion sensors reach the game (its SIXAXIS controls option)."},
+    {138,"DualSense Plus: rumble and weapon kicks on the haptic actuators (USB). OFF: the rumble motors."},
+    {139,"DualSense Plus: how strong the haptic feedback is."},
     {141," Applies at once, saved in tod.ini."},{142," Applies at the next start, saved in tod.ini."},
     {0,0} };
 

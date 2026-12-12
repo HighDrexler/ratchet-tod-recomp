@@ -40,7 +40,7 @@ static std::string narrow(const wchar_t* w)
 
 static int usage()
 {
-    printf("Ratchet & Clank: Tools of Destruction (BCES00052 v1.00) installer\n\n"
+    printf("Ratchet & Clank: Tools of Destruction (BCUS98127, US disc) installer\n\n"
            "  tod_setup --check <disc>\n"
            "  tod_setup --install [--base <dir>] [--machine] <disc>\n"
            "  tod_setup --status [--base <dir>]\n\n"

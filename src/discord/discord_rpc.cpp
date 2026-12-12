@@ -2,8 +2,10 @@
  * Discord Rich Presence (Windows) for Tools of Destruction Recompiled.
  *
  * If the Discord app is running and signed in, the player's profile shows
- * "Playing Tools of Destruction Recompiled", the current level, a short state and
- * the time played, with a "GitHub" button. It is always on: players who do not want it
+ * "Playing RACiT", "Tools of Destruction: <level>", a short state and the time played, with a
+ * "Tools of Destruction Recompiled" button (TeRo17's repository) -- as Into the Nexus shows
+ * under the same RACiT application (discord_config.h). TeRo17's original showed "Playing Tools of
+ * Destruction Recompiled", the level and a "GitHub" button. It is always on: players who do not want it
  * switch off "share my activity" in Discord itself. Nothing is configured in the game.
  *
  * How it talks to Discord: the local IPC named pipe of the Discord client
@@ -204,12 +206,17 @@ bool set_activity(const TodPresence& p, long long start)
 {
     std::string j = "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"" + std::to_string(++g_nonce) +
                     "\",\"args\":{\"pid\":" + std::to_string(GetCurrentProcessId()) + ",\"activity\":{";
-    if (p.details) { j += "\"details\":"; json_str(j, p.details); j += ','; }
+    /* RACiT: the game's name first, then the level, as Into the Nexus ("Into the Nexus: Planet Silox") under the same
+     * application; the picture's caption and the button name TeRo17's recompilation. */
+    std::string details = "Tools of Destruction";
+    if (p.details) { details += ": "; details += p.details; }
+    j += "\"details\":"; json_str(j, details.c_str()); j += ',';
     if (p.state)   { j += "\"state\":";   json_str(j, p.state);   j += ','; }
     j += "\"timestamps\":{\"start\":" + std::to_string(start) + "},";
-    j += "\"assets\":{\"large_image\":\"icon\",\"large_text\":\"Tools of Destruction Recompiled\"}";
-    if (repo_url_ok()) {
-        j += ",\"buttons\":[{\"label\":\"GitHub\",\"url\":"; json_str(j, TOD_REPO_URL); j += "}]";
+    j += "\"assets\":{\"large_image\":\"ratchet\",\"large_text\":"
+         "\"Ratchet & Clank Future: Tools of Destruction (Tools of Destruction Recompiled by TeRo17)\"}";
+    if (repo_url_ok()) {   /* a button's label: 32 characters at most */
+        j += ",\"buttons\":[{\"label\":\"Tools of Destruction Recompiled\",\"url\":"; json_str(j, TOD_REPO_URL); j += "}]";
     }
     j += "}}}";
     if (!pipe_write(1, j)) return false;

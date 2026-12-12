@@ -235,7 +235,7 @@ int check_cli(const fs::path& file)
 void print_install_instructions(const fs::path& base)
 {
     printf(
-        "Ratchet & Clank: Tools of Destruction (BCES00052, v1.00) is not installed here.\n"
+        "Ratchet & Clank: Tools of Destruction (BCUS98127, US disc) is not installed here.\n"
         "This program does not include the game. Install it from your own DECRYPTED disc:\n\n"
         "    tod --install <path to the decrypted .iso, or to the folder that holds PS3_GAME>\n\n"
         "It copies the disc into %s and makes elf\\EBOOT.ELF from its EBOOT.BIN.\n"

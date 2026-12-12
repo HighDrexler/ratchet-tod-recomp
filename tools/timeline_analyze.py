@@ -17,10 +17,10 @@ Uso: timeline_analyze.py fast.json [slow.json ...] [-v] [--frames]
 """
 import json, sys, bisect, collections
 
-WAIT_FN = {0x4A3038: 'flag4A3038', 0x4A2920: 'flag4A2920', 0x4A3288: 'flag4A3288', 0x4A3E20: 'flag4A3E20',
-           0x4A3BF8: 'flag4A3BF8', 0x4A52B0: 'flag4A52B0', 0x534EC0: 'spin534EC0', 0x48D980: 'spin48D980', 0x614FF0: 'spin614FF0',
-           0x501980: 'rsx501980'}
-CTX_FN = {0x63DEF0, 0x63DCE8, 0x63DBD8, 0x51FBD8, 0x51FB68, 0x5F0D78, 0x5F00C0, 0x5CDAC8, 0x557C68, 0x2F8AE8, 0x505558}
+WAIT_FN = {0x4A3290: 'flag4A3038', 0x4A2B78: 'flag4A2920', 0x4A34E0: 'flag4A3288', 0x4A4078: 'flag4A3E20',
+           0x4A3E50: 'flag4A3BF8', 0x4A5508: 'flag4A52B0', 0x535118: 'spin534EC0', 0x48DBD8: 'spin48D980', 0x615270: 'spin614FF0',
+           0x501BD8: 'rsx501980'}
+CTX_FN = {0x63E170, 0x63DF68, 0x63DE58, 0x51FE30, 0x51FDC0, 0x5F0FF8, 0x5F0340, 0x5CDD48, 0x557EC0, 0x2F8B18, 0x5057B0}
 U = 1e-3  # us -> ms
 
 
@@ -107,7 +107,7 @@ class Trace:
                 s['cat'] = 'poll'; s['lab'] = 'poll lr=%08X grp=%08X' % (s['c'], s['a'] & 0xFFFFFFFF); self.mwait.append(s)
             for s in self.ppu_spans(self.main):
                 if s['c'] in WAIT_FN:
-                    s['cat'] = 'rsx' if s['c'] == 0x501980 else 'flag'; s['lab'] = WAIT_FN[s['c']]; self.mwait.append(s)
+                    s['cat'] = 'rsx' if s['c'] == 0x501BD8 else 'flag'; s['lab'] = WAIT_FN[s['c']]; self.mwait.append(s)
             for s in self.ppu_spans(self.main):
                 if s['c'] & 0x80000000 and (s['c'] & 0xFFFF) not in (141, 142) and s['e'] - s['s'] > 0.01:
                     s['cat'] = 'syscall'; s['lab'] = 'syscall %d lr=%08X' % (s['c'] & 0xFFFF, s['b'] & 0xFFFFFFFF); self.mwait.append(s)

@@ -1,12 +1,13 @@
 """Print the end address of the last executable section of a big-endian ELF64.
 
-    python tools/elf_code_end.py elf/EBOOT.ELF      ->  0x0083A28C
+    python tools/elf_code_end.py elf/EBOOT.ELF      ->  0x0083A50C   (US disc; PAL: 0x0083A28C)
 
 This is the value for ppu_lifter.py --code-end: the highest executable address
 (exclusive). A section is executable when its sh_flags has SHF_EXECINSTR (0x4).
-For EBOOT.ELF (BCES00052 1.00) the executable sections are .text (0x10280..0x8393A8)
-and the import stub sections (0x8393A8..0x83A28C, .sceStub.text); everything from
-0x83A28C up to the end of the R-X segment (0x83C3C8) is read-only data.
+For EBOOT.ELF (BCUS98127, US disc) the executable sections are .text (0x10280..0x839628)
+and the import stub sections (0x839628..0x83A50C, .sceStub.text); everything from
+0x83A50C up to the end of the R-X segment (0x83C648) is read-only data. (European
+BCES00052: 0x8393A8 / 0x83A28C / 0x83C3C8.)
 """
 import struct
 import sys

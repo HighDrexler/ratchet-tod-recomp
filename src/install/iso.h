@@ -1,6 +1,6 @@
 /*
  * The installer's disc reader: a decrypted ISO 9660 image or a folder holding
- * PS3_GAME, checked to be Ratchet & Clank: Tools of Destruction (BCES00052, version 01.00) by its
+ * PS3_GAME, checked to be Ratchet & Clank: Tools of Destruction (BCUS98127, EBOOT APP_VER 01.00) by its
  * PARAM.SFO and the hash of its EBOOT.BIN, then read and copied to game/disc/.
  * The whole install is src/install/install.h.
  */
@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 /* SHA-256 of the build's inputs, as lowercase hex. */
 extern const char* const kEbootElfSha256;      /* the disc's EBOOT.BIN decrypted (1.00) */
 extern const char* const kEbootBinSha256;      /* the disc's PS3_GAME/USRDIR/EBOOT.BIN */
-extern const char* const kTitleId;             /* BCES00052 */
+extern const char* const kTitleId;             /* BCUS98127 */
 extern const char* const kAppVer;              /* 01.00 */
 
 std::string sha256_file(const fs::path& p);    /* "" if unreadable */

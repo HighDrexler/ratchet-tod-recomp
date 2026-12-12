@@ -146,7 +146,10 @@ void fmv_skip_poll(int focused, uint16_t kbd_script_buttons)
     fmv_skip_diag_poll();
     static ULONGLONG since = 0;
     static int fired = 0;
-    if (!fmv_skip_active()) { since = 0; fired = 0; return; }
+    static int armed = 0;   /* RACiT 12/11: START has been up since the movie began (a press from before it must not skip it) */
+    static int press = -1;  /* TOD_FMV_SKIP_HOLD=1: build 4's 2 s hold instead of one press */
+    if (press < 0) { const char* e = getenv("TOD_FMV_SKIP_HOLD"); press = (e && *e == '1') ? 0 : 1; }
+    if (!fmv_skip_active()) { since = 0; fired = 0; armed = 0; return; }
     int down = (kbd_script_buttons & CELL_PAD_CTRL_START) != 0;
     if (cellPad_host_pad0_buttons() & CELL_PAD_CTRL_START) down = 1;   /* the real pad (DualSense/SDL too) */
 #ifdef _WIN32
@@ -165,7 +168,11 @@ void fmv_skip_poll(int focused, uint16_t kbd_script_buttons)
         if (xget && xget(0, &st) == 0 && (st.buttons & 0x0010 /* XINPUT_GAMEPAD_START */)) down = 1;
     }
 #endif
-    if (!down) { since = 0; fired = 0; return; }
+    if (!down) { since = 0; fired = 0; armed = 1; return; }
+    if (press) {   /* RACiT 12/11 (owner): one START press skips, as in A Crack in Time */
+        if (armed && !fired) { fired = 1; fprintf(stderr, "[fmv-skip] START pressed -> skip\n"); fmv_skip_request(); }
+        return;
+    }
     const ULONGLONG now = now_ms();
     if (!since) since = now;
     if (!fired && now - since >= 2000) {
@@ -459,16 +466,33 @@ extern "C" void tod_autopilot_init(void);
 extern "C" int tod_autopilot_apply(CellPadHostInput*);   /* TOD_AUTOPILOT (tod_autopilot.cpp) */
 extern "C" void tod_cheat_init(void);
 extern "C" void tod_cheat_poll(int focused);
+extern "C" int tod_cine_skip_poll(int start_down);   /* RACiT 12/11: START skips an in-engine cinematic (tod_cheat.cpp) */
 extern "C" void tod_ds_poll(int ui_open);   /* tod_dualsense.cpp: DualSense triggers / speaker, no-op without a DualSense */
 
 extern "C" void tod_overlay_pad_feed(uint32_t real_buttons);   /* src/ui/tod_overlay.cpp */
 extern "C" int tod_overlay_open(void);
+extern "C" int cellPad_host_pad0_analog(uint8_t out[6]);        /* cellPad.c: the real pad's sticks and triggers */
+extern "C" void cellPad_set_host_tick(void (*fn)(void));        /* cellPad.c: called at each sweep under PAD_NO_HOST */
+#include "ui/tod_photo.h"                                       /* RACiT photo mode */
 
 int host_input(void*, int focused, CellPadHostInput* out)
 {
     static const bool kb_log = getenv("TOD_KEYS_LOG") != nullptr || (getenv("TOD_KEY_FAKE") && *getenv("TOD_KEY_FAKE"));
     tod_overlay_pad_feed(cellPad_host_pad0_buttons());   /* SELECT held 2 s opens the settings page */
-    tod_ds_poll(tod_overlay_open());
+    if (tod_photo_enabled()) {   /* RACiT photo mode: what allows it, the clock and Ratchet; the pad while it is open */
+        tod_photo_tick();
+        uint8_t an[6];
+        const int pc = cellPad_host_pad0_analog(an);
+        if (!tod_overlay_open()) tod_photo_pad(cellPad_host_pad0_buttons(), an, pc);
+    }
+    tod_ds_poll(tod_overlay_open() || tod_photo_active());
+    if (tod_photo_active()) {   /* photo mode owns the input; the cheat poller still runs (Ratchet's hide is Lua) */
+        out->lx = out->ly = out->rx = out->ry = 128;
+        if (!tod_photo_looking()) mouse::release();   /* the panel has the cursor; held while the right button looks */
+        mouse::s_esc_wait = true;
+        tod_cheat_poll(focused);
+        return 0;
+    }
     if (tod_overlay_open()) {   /* the page owns the input: nothing from the keyboard or a script, and
                                    not "the keyboard was touched last" (g_cellPad_input_block clears the pad) */
         out->lx = out->ly = out->rx = out->ry = 128;
@@ -485,6 +509,7 @@ int host_input(void*, int focused, CellPadHostInput* out)
     uint8_t mrx = 128, mry = 128;
     const int mouse_used = mouse::poll(focused, &b, &mrx, &mry);   /* TOD_MOUSE=1: buttons + right stick */
     fmv_skip_poll(focused, b);   /* hold START 2 s while a Bink movie plays */
+    if (tod_cine_skip_poll(((b | cellPad_host_pad0_buttons()) & CELL_PAD_CTRL_START) != 0)) b &= (uint16_t)~CELL_PAD_CTRL_START;
     r1_shot_poll(focused, b);    /* TOD_R1_SHOTS: screenshots while firing */
     out->buttons = b;
     {   /* the left stick follows the D-pad of the script / the mouse wheel, and the keys bound to it; the D-pad KEYS
@@ -508,6 +533,25 @@ int host_input(void*, int focused, CellPadHostInput* out)
         if (now != was) { was = now; fprintf(stderr, "[kb] t=%.1f focused %d buttons 0x%04X lstick bits %u camera bits %u\n", (double)GetTickCount64() / 1000.0, focused, (unsigned)b, (unsigned)kls, (unsigned)krs); }
     }
     return (b != 0) || s_script_rs || botdrv || mouse_used || kls || krs;
+}
+
+/* PAD_NO_HOST=1 (hands-off test runs: no key or controller of the host's) never calls host_input: photo mode still
+ * ticks from here, so TOD_PHOTO_SCRIPT can drive it, and the cheat poller runs its Lua (Ratchet's hide / show). */
+extern "C" void tod_combat_poll(void);   /* combat_log.cpp: damage / XP log (TOD_COMBAT_LOG); nothing but a mode check when it is off */
+void host_tick_no_host(void)
+{
+    /* 12/11: hands-off runs log damage too (tod_ds_poll, its caller with host input, never runs here). With TOD_DS_LOG
+     * the DualSense trigger logic runs as well, to check it in a hands-off run (log only: test runs set
+     * RACACIT_DS_DEVICE=0 and have no DualSense plugged in); tod_ds_poll calls tod_combat_poll itself. */
+    static int ds_log = -1;
+    if (ds_log < 0) { const char* e = getenv("TOD_DS_LOG"); ds_log = (e && *e && *e != '0') ? 1 : 0; }
+    if (ds_log) tod_ds_poll(0); else tod_combat_poll();
+    tod_cine_skip_poll(0);   /* TOD_CINE_SKIP_AT tests it hands-off */
+    if (!tod_photo_enabled()) return;
+    tod_photo_tick();
+    static const uint8_t an[6] = { 128, 128, 128, 128, 0, 0 };
+    tod_photo_pad(0, an, 1);
+    tod_cheat_poll(0);
 }
 
 }  // namespace
@@ -536,4 +580,5 @@ extern "C" void tod_input_init(void)
     tod_autopilot_init();
     tod_cheat_init();
     cellPad_set_host_input(host_input, nullptr);
+    cellPad_set_host_tick(host_tick_no_host);
 }

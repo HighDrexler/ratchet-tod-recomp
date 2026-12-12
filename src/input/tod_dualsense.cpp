@@ -18,6 +18,10 @@
  * select state and the cutscene player -- so the profile is right the moment a weapon is equipped and needs
  * no hook in the game's code (host_input.cpp calls tod_ds_poll() on the game's pad poll).
  *
+ * RACiT: everything DualSense here is the DualSense Plus mod's (RACACIT_DUALSENSE_PLUS=1, the RACiT launcher's Settings >
+ * Controller > DualSense Plus, as in A Crack in Time and Into the Nexus). Without it a DualSense plays as a plain pad:
+ * cellPad_host_ds_present() answers 0 and the pad layer does not swap R1 / R2. With it, each shot also kicks the
+ * controller's haptic actuators (ps3recomp libs/input/ds_haptics.c, USB).
  * Settings (tod.ini keys, all ON by default, changed live from the F1 page; with no DualSense connected
  * nothing below does anything):
  *   TOD_DS_TRIGGERS=1|0          adaptive triggers per weapon
@@ -50,12 +54,18 @@
 
 extern "C" {
 uint32_t tod_hero_object(void);                                              /* tod_cheat.cpp */
+uint32_t tod_player_object(void);                                            /* tod_cheat.cpp: the same, found without the cheats */
 int  cellPad_host_ds_present(uint32_t port);                                 /* ps3recomp libs/input/cellPad.c */
 void cellPad_host_ds_triggers(uint32_t port, const uint8_t* r2, const uint8_t* l2);
 void cellPad_host_ds_fire_on_r2(int on);
 void cellPad_host_ds_r2_threshold(int raw255);
 int  cellPad_host_trig_rumble_present(uint32_t port);                        /* 1.01: Xbox impulse triggers */
 void cellPad_host_trig_rumble(uint32_t port, uint16_t left, uint16_t right, uint32_t ms);
+int  cellPad_host_ds_plus(void);                                             /* RACiT: the DualSense Plus mod is on */
+int  cellPad_host_kind(uint32_t port);
+void cellPad_host_ds_haptics_poll(void);                                     /* ps3recomp libs/input/ds_haptics.c */
+void cellPad_host_ds_haptic_shot(float amp, unsigned ms);
+void cellPad_host_ds_haptic_kick(float amp, unsigned ms, float f0, float f1, float crack);   /* RACiT 12/11 */
 }
 
 namespace {
@@ -111,18 +121,23 @@ struct Profile {
     Kind kind;
     int a, b, c;        /* weapon: start, end, strength; feedback: position, strength, -; vibration: position, amplitude, Hz */
     int kick_amp, kick_hz, kick_ms;   /* a pulse inside the trigger at every shot (ammo going down); amp 0 = none */
+    /* RACiT 12/11: the shot on the haptic actuators: a thump falling from hf0 to hf1 Hz, a crack (noise) 0..100 at its
+     * start, amplitude hamp % (for kick_amp 0: the tap per shot of an automatic weapon), length kick_ms + 40 (taps: 45). */
+    int hf0, hf1, crack, hamp;
 };
 enum Prof { P_NONE, P_CLICK, P_HEAVY, P_AUTO, P_BEAM, P_HOLD, P_THROW, P_DEPLOY, P_RAPID, P_N };
 const Profile kProf[P_N] = {
-    { "none",   K_NONE,      0, 0, 0,   0,  0,   0 },   /* trigger free: wrench, gadgets, menus, cutscenes */
-    { "click",  K_WEAPON,    4, 6, 6,   7, 38,  60 },   /* single shot: resistance, then a crisp click at mid-travel */
-    { "heavy",  K_WEAPON,    2, 7, 8,   8, 18, 160 },   /* launchers, shotguns: long hard pull that snaps late, a deep thump */
-    { "auto",   K_VIBRATION, 2, 4, 32,  0,  0,   0 },   /* automatic fire: the trigger buzzes while it is held */
-    { "beam",   K_FEEDBACK,  2, 5, 0,   0,  0,   0 },   /* flame, lasers: firm even resistance all the way */
-    { "hold",   K_FEEDBACK,  3, 4, 0,   6, 45, 100 },   /* hold to aim / charge, release to fire */
-    { "throw",  K_WEAPON,    4, 6, 7,   8, 24, 110 },   /* grenades, mines: a wall at mid-travel */
-    { "deploy", K_WEAPON,    3, 5, 7,   6, 32,  70 },   /* summons and gadgets that are placed: a short click */
-    { "rapid",  K_VIBRATION, 1, 7, 20,  0,  0,   0 },   /* heavy and automatic (the RYNO): a deep, strong buzz from the first touch */
+    /* RACiT 12/11 ("the adaptive triggers feeling more impactful", owner): click and deploy as firm as A Crack in Time's
+     * pistols (strength 6 -> 7, kick 7 -> 8 and longer), auto buzzes harder (amplitude 4 -> 6), beam firmer (5 -> 6). */
+    { "none",   K_NONE,      0, 0, 0,   0,  0,   0,    0,  0,  0,   0 },   /* trigger free: wrench, gadgets, menus, cutscenes */
+    { "click",  K_WEAPON,    4, 6, 7,   8, 32,  75,  160, 55, 70, 100 },   /* single shot: resistance, then a crisp click at mid-travel */
+    { "heavy",  K_WEAPON,    2, 7, 8,   8, 18, 160,  110, 28, 55, 100 },   /* launchers, shotguns: long hard pull that snaps late, a deep thump */
+    { "auto",   K_VIBRATION, 2, 6, 32,  0,  0,   0,  170, 80, 45,  55 },   /* automatic fire: the trigger buzzes while it is held */
+    { "beam",   K_FEEDBACK,  2, 6, 0,   0,  0,   0,  120, 70, 20,  40 },   /* flame, lasers: firm even resistance all the way */
+    { "hold",   K_FEEDBACK,  3, 5, 0,   7, 40, 110,  140, 40, 60, 100 },   /* hold to aim / charge, release to fire */
+    { "throw",  K_WEAPON,    4, 6, 7,   8, 24, 110,  100, 35, 30,  90 },   /* grenades, mines: a wall at mid-travel */
+    { "deploy", K_WEAPON,    3, 5, 7,   7, 30,  80,  130, 50, 35,  85 },   /* summons and gadgets that are placed: a short click */
+    { "rapid",  K_VIBRATION, 1, 7, 20,  0,  0,   0,  110, 40, 60,  75 },   /* heavy and automatic (the RYNO): a deep, strong buzz from the first touch */
 };
 
 /* Weapon slot (Lua WPN_*, the EBOOT's enum order) -> profile. Slots outside the table: P_CLICK. */
@@ -154,7 +169,7 @@ struct State {
 State read_state()
 {
     State s{ false, "no hero", -1, -1.f, -1, 0.f, 0.f };
-    const uint32_t obj = tod_hero_object();
+    const uint32_t obj = tod_player_object();   /* RACiT 12/11: was tod_hero_object(), 0 for good without TOD_CHEAT */
     if (!obj) return s;
     if (vm_read32(kPauseState)) { s.why = "pause / quick select"; return s; }       /* D+0: 0 none, 2 pause or the wheel */
     if (vm_read32(kCinematic)) { s.why = "cutscene"; return s; }                  /* T+0x74: 1 while an in-engine cinematic plays */
@@ -286,6 +301,8 @@ static void watch(ULONGLONG now)
 /* Called on every pad poll of the game's main thread (host_input.cpp), also while the F1 page is open. */
 extern "C" void tod_combat_poll(void);   /* combat_log.cpp: XP per weapon (TOD_COMBAT_LOG) */
 extern "C" void tod_zurkon_poll(void);   /* tod_zurkon.cpp: TOD_ZURKON_WEAPON (Mr. Zurkon as a weapon) */
+extern "C" void tod_ds_sound_shot(int weapon);   /* src/stubs/ds_sound.cpp */
+extern "C" void tod_ds_sound_poll(void);
 extern "C" void tod_ds_poll(int ui_open)
 {
     tod_combat_poll();
@@ -295,6 +312,13 @@ extern "C" void tod_ds_poll(int ui_open)
     { static int w = -1; if (w < 0) w = getenv("TOD_DS_WATCH") != nullptr; if (w) watch(now); }
     if (now < next) return;
     next = now + 8;
+    cellPad_host_ds_haptics_poll();
+    { static int said = 0;   /* RACiT: say once whether a DualSense gets the DualSense Plus extras */
+      if (!said && cellPad_host_kind(0) == 4 /* CELL_PAD_HOST_PS5 (cellPad.h) */) {
+          said = 1;
+          fprintf(stderr, cellPad_host_ds_plus() ? "[ds] DualSense Plus on: triggers, fire on R2, light bar, motion, haptics\n"
+                                                 : "[ds] DualSense Plus off: the DualSense plays as a plain pad (RACiT launcher: Settings > Controller)\n");
+      } }
 
     static bool trig_on = true, fire_r2 = true, force_log = false, xb_on = true;
     static int pct = 100;
@@ -335,11 +359,14 @@ extern "C" void tod_ds_poll(int ui_open)
         if (prof != P_NONE && st.ammo >= 0.f && st.ammo < 0.5f) { prof = P_NONE; why = "out of ammo"; }
     }
 
-    /* Log: one line per change of (weapon, profile). */
-    static int l_weapon = -2, l_prof = -2;
+    /* Log: one line per change of (weapon, profile), and (RACiT 12/11) of the reason there is none: the owner's log
+     * stayed on "no hero" with nothing to tell why the triggers never came on. */
+    static int l_weapon = -2, l_prof = -2; static const char* l_why = nullptr; static int why_lines = 0;
     const int key_w = st.play ? st.weapon : -1;
-    if (key_w != l_weapon || prof != l_prof) {
-        l_weapon = key_w; l_prof = prof;
+    const bool why_changed = !st.play && why != l_why && why_lines < 60;
+    if (key_w != l_weapon || prof != l_prof || why_changed) {
+        l_weapon = key_w; l_prof = prof; l_why = st.play ? nullptr : why;
+        if (!st.play) why_lines++;
         if (st.play)
             fprintf(stderr, "[ds] weapon %d %s -> trigger %s (ammo %.0f)\n", st.weapon,
                     st.weapon >= 0 && st.weapon < 32 ? kWeapon[st.weapon].name : "?", kProf[prof].name, st.ammo);
@@ -347,6 +374,10 @@ extern "C" void tod_ds_poll(int ui_open)
             fprintf(stderr, "[ds] weapon none (%s) -> trigger none\n", why ? why : "?");
         if (prof == P_NONE && st.play) fprintf(stderr, "[ds]   (%s)\n", why && *why ? why : "free trigger");
     }
+
+    /* RACiT 12/11: the DualSense speaker learns each weapon's shot sound from its shots (src/stubs/ds_sound.cpp) */
+    if (st.play && st.fired >= 0 && st.fired == st.weapon) tod_ds_sound_shot(st.weapon);
+    tod_ds_sound_poll();
 
     /* A shot: the ammo of the weapon went down. A pulse inside the trigger, then back to the resting effect. */
     static ULONGLONG kick_until = 0; static int kick_prof = 0;
@@ -357,6 +388,12 @@ extern "C" void tod_ds_poll(int ui_open)
             cellPad_host_trig_rumble(0, 0, r, (uint32_t)kProf[prof].kick_ms);
         }
         static int nk; if (nk++ < 20) fprintf(stderr, "[ds] shot (ammo %.0f -> %.0f): kick %s\n", st.fired_from, st.fired_to, kProf[prof].name);
+        if (present) { const Profile& k = kProf[prof];
+                       cellPad_host_ds_haptic_kick(k.hamp / 100.0f * pct / 100.0f, (unsigned)k.kick_ms + 40, (float)k.hf0, (float)k.hf1, k.crack / 100.0f); }
+    }
+    if (present && st.play && prof != P_NONE && st.fired == st.weapon && kProf[prof].kick_amp == 0) {   /* the automatic weapons: a tap per shot */
+        const Profile& k = kProf[prof];
+        cellPad_host_ds_haptic_kick(k.hamp / 100.0f * pct / 100.0f, 50, (float)k.hf0, (float)k.hf1, k.crack / 100.0f);
     }
     if (xb && st.play && prof != P_NONE && st.fired == st.weapon && kProf[prof].kick_amp == 0) {
         /* the automatic weapons (a DualSense buzz while held, no kick): a short light tap per shot */

@@ -2,13 +2,13 @@
  * SIXAXIS (motion controls) off by default.
  *
  * The Options page's "SIXAXIS CONTROLS" row calls the Lua natives
- * get_six_axis_controls / set_six_axis_controls (func_0002BBB8 / func_0002BC60,
+ * get_six_axis_controls / set_six_axis_controls (func_0002BBE8 / func_0002BC90,
  * OPDs 0x85A498 / 0x85A4A0, names at 0x10003AD8 / 0x10003AC0), which read/write
  * ONE guest byte: [[TOC(0x88FF38) - 0x7914] = 0x101EFB20] + 0x10000 + 0x14D3
  * = 0x10200FF3 (func_00026BC0 reads it, func_00026BD0 writes it; this is the
  * options block: 0x14C8 camera speed, 0x14D0..0x14D5 the toggles). It lives in
- * .bss; the only direct writers in the recompiled code store 0 (func_001FBF90,
- * func_0021DCE0), so the real default comes from the profile/save that fills it.
+ * .bss; the only direct writers in the recompiled code store 0 (func_001FBFC0,
+ * func_0021DD10), so the real default comes from the profile/save that fills it.
  *
  * Since the port has no saved profile of its own, a few seconds after the
  * frontend is up (rsx frame counter) this writes the wanted value ONCE. After

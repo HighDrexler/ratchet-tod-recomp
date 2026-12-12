@@ -4,11 +4,11 @@
  * With TOD_ASPECT the guest still renders its 1280x720 frame and the present stretches it to the chosen shape
  * (rsx_present_set_frame_shape); the game's own aspect constant (0x8A73FC) only feeds the display set-up, not the 3D camera.
  * Found 08/11 (scan of guest memory for view-projection matrices + hardware write breakpoints, log\r121u):
- *   - func_00597328 builds a camera's projection at camera+0x110 (column-major floats, P00 at +0, P11 at +0x14, P20 at +0x20)
- *     from near/far and the frustum's left/right/bottom/top, glFrustum style; func_005973E0 is the same builder that also stores
+ *   - func_00597580 builds a camera's projection at camera+0x110 (column-major floats, P00 at +0, P11 at +0x14, P20 at +0x20)
+ *     from near/far and the frustum's left/right/bottom/top, glFrustum style; func_00597638 is the same builder that also stores
  *     near/far at camera+0/+4. The main camera is the object at 0x1072BB80 (projection 0x1072BC90): P00 = -1.29152,
  *     P11 = 2.29603 (horizontal field of view 75.5 deg, vertical 47.0 deg, |P11/P00| = 16/9). The projection is built when a
- *     camera is set up (and every frame in some scripted shots) and multiplied by the view each frame (func_00599480 ->
+ *     camera is set up (and every frame in some scripted shots) and multiplied by the view each frame (func_005996D8 ->
  *     camera+0x150), so the culling and every view-projection copy follow it.
  * Both builders are renamed *_lifted (tools/aspect_proj_ppu_patch.cmake); here the lifted code runs and then, for a projection
  * whose |P11/P00| is 16/9, P00 is divided by s = aspect / (16/9): the vertical field of view stays, the horizontal one widens
@@ -24,8 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-void func_00597328_lifted(ppu_context* ctx);
-void func_005973E0_lifted(ppu_context* ctx);
+void func_00597580_lifted(ppu_context* ctx);
+void func_00597638_lifted(ppu_context* ctx);
 
 static float g_hor_s = 1.0f;     /* aspect / (16/9); 1 = off */
 
@@ -59,17 +59,17 @@ static void widen(uint32_t cam, int which)
                              cam, (double)p00, (double)(p00 / g_hor_s), (double)p11); }
 }
 
-void func_00597328(ppu_context* ctx)
+void func_00597580(ppu_context* ctx)
 {
     const uint32_t cam = (uint32_t)ctx->gpr[3];
-    func_00597328_lifted(ctx);
+    func_00597580_lifted(ctx);
     if (g_hor_s != 1.0f) widen(cam, 0);
 }
 
-void func_005973E0(ppu_context* ctx)
+void func_00597638(ppu_context* ctx)
 {
     const uint32_t cam = (uint32_t)ctx->gpr[3];
-    func_005973E0_lifted(ctx);
+    func_00597638_lifted(ctx);
     if (g_hor_s != 1.0f) widen(cam, 1);
 }
 

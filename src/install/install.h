@@ -5,7 +5,7 @@
  * disc, no update, no DLC, a built-in key set.
  *
  * What it does with a disc (a decrypted .iso, or the folder holding PS3_GAME):
- *   1. recognises it: PARAM.SFO TITLE_ID BCES00052 / APP_VER 01.00 and the
+ *   1. recognises it: PARAM.SFO TITLE_ID BCUS98127 / APP_VER 01.00 and the
  *      SHA-256 of PS3_GAME/USRDIR/EBOOT.BIN (src/install/iso.h);
  *   2. copies PS3_DISC.SFB and PS3_GAME/ into <base>/game/setup.partial/disc;
  *   3. makes the ELF from EBOOT.BIN (src/install/self.h) and checks its

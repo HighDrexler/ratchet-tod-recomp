@@ -1,13 +1,13 @@
 /*
  * armor_look.cpp (1.2.1) -- Ratchet's look with armor: TOD_ARMOR_LOOK = hidden and TOD_REMOVE_HELMET = 1.
  *
- * func_001E2110(r3 = hero) returns the equipped armor ([hero+0x1A68]+0x458, 0 = none .. 4). The per-frame hero update
- * func_001E4CC0 calls it (return address 0x001E4D24) and switches the armor's mesh groups of Ratchet's model on or off from the
- * answer. The armor's protection is a separate value (hero+0x1798, set by func_001E2120 when the armor is equipped), and the
+ * func_001E2140(r3 = hero) returns the equipped armor ([hero+0x1A68]+0x458, 0 = none .. 4). The per-frame hero update
+ * func_001E4CF0 calls it (return address 0x001E4D54) and switches the armor's mesh groups of Ratchet's model on or off from the
+ * answer. The armor's protection is a separate value (hero+0x1798, set by func_001E2150 when the armor is equipped), and the
  * vendor, the scripts and the save read the field directly or through other callers. So only that one caller is told "no
  * armor": the look changes, nothing else does.
  *
- * The same update picks the head group from the hero byte +0x21CD (set to 1 when the hero is created, func_001E3398): not 0 ->
+ * The same update picks the head group from the hero byte +0x21CD (set to 1 when the hero is created, func_001E33C8): not 0 ->
  * the equipped armor's helmet, 0 -> Ratchet's own head. TOD_REMOVE_HELMET = 1 makes that one read answer 0, the game's own
  * "Remove Helmet" look: the armor body stays, the helmet goes, nothing is written to the hero.
  *
@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-void func_001E2110_lifted(ppu_context* ctx);
+void func_001E2140_lifted(ppu_context* ctx);
 
 static int env_is(const char* key, const char* const* on)
 {
@@ -44,20 +44,20 @@ static int armor_hidden(void)
     return v;
 }
 
-void func_001E2110(ppu_context* ctx)
+void func_001E2140(ppu_context* ctx)
 {
     const uint32_t ret = (uint32_t)ctx->lr;
-    func_001E2110_lifted(ctx);
+    func_001E2140_lifted(ctx);
     { /* TOD_ARMOR_LOOK_FORCE=1..4 (debug, 09/11): the look of that armor whatever is equipped (Clank tests with an armored Ratchet
        * on a level loaded with -level, where the save's inventory is not used). Look only: protection and saves are unchanged. */
       static int f = -1;
       if (f < 0) { const char* e = getenv("TOD_ARMOR_LOOK_FORCE"); f = e ? atoi(e) : 0; if (f < 0 || f > 4) f = 0;
                    if (f) fprintf(stderr, "[armor] TOD_ARMOR_LOOK_FORCE=%d (debug: armor look forced)\n", f); }
-      if (f && ret == 0x001E4D24u) ctx->gpr[3] = (uint64_t)f; }
-    if (ret == 0x001E4D24u && ctx->gpr[3] != 0 && armor_hidden()) ctx->gpr[3] = 0;
+      if (f && ret == 0x001E4D54u) ctx->gpr[3] = (uint64_t)f; }
+    if (ret == 0x001E4D54u && ctx->gpr[3] != 0 && armor_hidden()) ctx->gpr[3] = 0;
 }
 
-/* barefoot (09/11): the hero's visible mesh groups, a 64-bit mask at moby+0x118 built by func_001E4CC0 from the
+/* barefoot (09/11): the hero's visible mesh groups, a 64-bit mask at moby+0x118 built by func_001E4CF0 from the
  * model's group table ([[moby+0x54]+0x6C], one byte per role: +0x3 head, +0x28..+0x2D the whole-body cheat skins, ...).
  * TOD_MESH_LOG=1 prints the table once and every new mask; TOD_MESH_SHOW / TOD_MESH_HIDE = "g,g,..." (group numbers) add /
  * remove groups (tests). */
@@ -92,7 +92,7 @@ uint64_t tod_hero_mesh_mask(uint32_t moby, uint64_t mask)
     return (mask | show) & ~hide;
 }
 
-/* the head-group read in func_001E4CC0: r9 = byte hero+0x21CD */
+/* the head-group read in func_001E4CF0: r9 = byte hero+0x21CD */
 uint64_t tod_helmet_flag(uint64_t v)
 {
     static int off, n;

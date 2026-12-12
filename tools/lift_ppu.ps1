@@ -10,8 +10,9 @@
 
   --code-end is the end of the last executable section of the ELF, computed by
   tools\elf_code_end.py from the section headers (SHF_EXECINSTR). For this EBOOT:
-  .text 0x10280..0x8393A8 plus the import-stub sections ..0x83A28C -> 0x83A28C.
-  (It stops .rodata in the R-X segment, 0x83A28C..0x83C3C8, from being promoted
+  .text 0x10280..0x839628 plus the import-stub sections ..0x83A50C -> 0x83A50C (US disc BCUS98127;
+  the European EBOOT had 0x8393A8 / 0x83A28C).
+  (It stops .rodata in the R-X segment, 0x83A50C..0x83C648, from being promoted
   to functions; the import stubs must stay inside it, see ppu_lifter.py
   _outside_code.)  Use -CodeEnd to override.
 
@@ -60,7 +61,7 @@ $liftArgs = @(
     "--code-end",  $CodeEnd,
     "--nonvolatile-locals",
     # Lua 5.1 setjmp/longjmp: luaD_rawrunprotected + longjmp are native (src/stubs/lua_eh.cpp)
-    "--hook", "0x671A28", "--hook", "0x8268B4",
+    "--hook", "0x671CA8", "--hook", "0x826B34",
     "-o", "$Recomp\"
 )
 if ($Jobs -gt 0) { $liftArgs += @("--jobs", "$Jobs") }
