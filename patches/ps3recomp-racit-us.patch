@@ -743,7 +743,7 @@ index 054eadcb..e0c52960 100644
  u32  rsx_d3d12_engine_debug_color(void);
  u32  rsx_d3d12_engine_readback_center(void);
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index 8b5045c0..d26755d0 100644
+index 8b5045c0..3e52d7d2 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -2880,6 +2880,9 @@ static volatile float s_frame_shape;
@@ -756,7 +756,7 @@ index 8b5045c0..d26755d0 100644
  static int eng_ui_vs(u64 h)
  {
      static int init;
-@@ -4195,8 +4198,37 @@ static void eng_pipe_start_workers_locked(void)
+@@ -4195,8 +4198,40 @@ static void eng_pipe_start_workers_locked(void)
   * effects at once had waited 8 ms apiece, 300 ms in one frame.
   * Called with s_pj_mu held; the wait releases it. */
  static double s_pj_waited_ms;     /* waited on the walker since the last present */
@@ -765,14 +765,17 @@ index 8b5045c0..d26755d0 100644
  static void eng_pipe_wait_locked(eng_pipe_job* j)
  {
 +    /* RACiT 12/11 (ported from A Crack in Time, 95e5492): a draw whose new pipeline is still building WAITS for it, up to
-+     * RSX_PIPE_WAIT_MS (default 250) in one window shared by every build that comes up meanwhile; a window that runs out
++     * RSX_PIPE_WAIT_MS (default 50; 250 until 12/12) in one window shared by every build that comes up meanwhile; a window that runs out
 +     * skips draws as before for half a second, so a slow driver never freezes the game for long. With the 2 ms a frame
 +     * below, a build of 30-170 ms (owner's run, [pipe-slow]) left its object out for several frames: enemies and the
 +     * wrench blinking out the first time a new effect or material came up. ACiT A/B (Zolar, cold cache): 4377 -> 644
 +     * skipped draws. RSX_PIPE_WAIT_MS=0 = upstream's budget (RSX_ASYNC_WAIT_MS, 2 ms a frame). */
 +    static long win_ms = -1;
 +    static long long win_end_us, nowait_until_us;
-+    if (win_ms < 0) { const char* e = getenv("RSX_PIPE_WAIT_MS"); win_ms = e && *e ? atol(e) : 250; if (win_ms < 0) win_ms = 0;
++    if (win_ms < 0) { const char* e = getenv("RSX_PIPE_WAIT_MS"); win_ms = e && *e ? atol(e) : 50;   /* 12/12: 250 -> 50. The walker stops for the whole window, and on a busy 4-6 core PC the
++                      * BELOW_NORMAL build workers often need all of it: up to 250 ms frozen per new pipeline in play (player
++                      * reports of chugging in Metropolis). Most builds are 20-30 ms ([pipe-slow]), so 50 still covers them. */
++                      if (win_ms < 0) win_ms = 0;
 +                      if (win_ms) fprintf(stderr, "[pso-wait] a draw waits for its new pipeline up to %ld ms (RSX_PIPE_WAIT_MS; 0 = skip it as upstream)\n", win_ms); }
 +    if (win_ms && !j->done && !s_pw_block) {
 +        const long long t0 = pw_now_us();
@@ -794,7 +797,7 @@ index 8b5045c0..d26755d0 100644
      static long wait_ms = -1;
      static u32 budget_frame;
      static long left_us;
-@@ -7460,6 +7492,8 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+@@ -7460,6 +7495,8 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
      const u32 pipeline = eng_pipeline_get(&layout, &rs, rt_fmt,
                                            n_targets, &pipeline_is_fixed);
      if (!pipeline) { s_dstat.drop_pipeline++; eng_draw_trace("DROP-pipeline", prim, indexed, n_draw, 0, tex_mask); return; }
@@ -803,7 +806,7 @@ index 8b5045c0..d26755d0 100644
      WP_MARK(2);   /* pipeline lookup */
      RSX_B2P_SET(B2P_IDX);
      /* RSX_SURF_DUMP_AT_FP=<hash>: the first time (from RSX_SURF_DUMP_FROM) a
-@@ -8734,6 +8768,10 @@ static void eng_present_impl(u32 buffer_id)
+@@ -8734,6 +8771,10 @@ static void eng_present_impl(u32 buffer_id)
            last = now;
            if (now - win_start >= 5.0 && n) {
                const double span = now - win_start;

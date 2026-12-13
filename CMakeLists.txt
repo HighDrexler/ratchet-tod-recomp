@@ -618,6 +618,37 @@ if(TOD_PGO_PROFILE AND NOT TOD_PGO_PROFILE MATCHES "^(0|OFF|off|NO|no)$" AND CMA
     endforeach()
     message(STATUS "PGO profile:     ${_pgo_prof} on ${_pgo_n} unit(s)")
 endif()
+# RACiT 12/12, TOD_PGO_GEN (OFF by default): the TRAINING build for TOD_PGO_PROFILE. TOD_PGO_UNITS get -fprofile-instr-generate,
+# tod.exe links clang's profile runtime and writes the counters every TOD_PGO_DUMP_S seconds (default 10; main.cpp) to
+# LLVM_PROFILE_FILE (default tod.profraw in the working folder): a run that ends by being killed still leaves its profile.
+# Merge: llvm-profdata merge -o tod.profdata tod.profraw. Never ship a TOD_PGO_GEN build (slower, writes files).
+option(TOD_PGO_GEN "Instrumented training build for PGO (TOD_PGO_UNITS only)" OFF)
+if(TOD_PGO_GEN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(TOD_PGO_PROFILE AND NOT TOD_PGO_PROFILE MATCHES "^(0|OFF|off|NO|no)$")
+        message(FATAL_ERROR "TOD_PGO_GEN and TOD_PGO_PROFILE are exclusive")
+    endif()
+    if(MSVC)
+        set(_pgo_gen_opts "/clang:-fprofile-instr-generate")
+    else()
+        set(_pgo_gen_opts "-fprofile-instr-generate")
+    endif()
+    set(_pgo_n 0)
+    foreach(_src IN LISTS RECOMP_SOURCES)
+        get_filename_component(_pgo_name "${_src}" NAME_WE)
+        if(_pgo_name IN_LIST TOD_PGO_UNITS)
+            set_property(SOURCE "${_src}" APPEND PROPERTY COMPILE_OPTIONS ${_pgo_gen_opts})
+            math(EXPR _pgo_n "${_pgo_n}+1")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-resource-dir OUTPUT_VARIABLE _clang_res OUTPUT_STRIP_TRAILING_WHITESPACE)
+    file(TO_CMAKE_PATH "${_clang_res}/lib/windows/clang_rt.profile-x86_64.lib" _pgo_rt)
+    if(NOT EXISTS "${_pgo_rt}")
+        message(FATAL_ERROR "TOD_PGO_GEN: ${_pgo_rt} not found")
+    endif()
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${_pgo_rt}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" APPEND PROPERTY COMPILE_DEFINITIONS TOD_PGO_GEN=1)
+    message(STATUS "PGO training:    ${_pgo_n} unit(s) instrumented, runtime ${_pgo_rt}")
+endif()
 
 # PPU_INLINE_VM: the lifted loads/stores inline the runtime's fast path
 # (ps3recomp/runtime/ppu/ppu_vm_fast.h), as in dod3.

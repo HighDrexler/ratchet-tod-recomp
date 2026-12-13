@@ -2091,8 +2091,23 @@ static void tod_crash_config(void)
 }
 #endif
 
+#if defined(TOD_PGO_GEN) && defined(_WIN32)
+/* RACiT 12/12: PGO training build (CMake TOD_PGO_GEN). The run scripts end tod.exe with a kill, so the profile runtime's
+ * exit handler never runs: write the counters every TOD_PGO_DUMP_S seconds (default 10) to LLVM_PROFILE_FILE. */
+extern "C" int __llvm_profile_write_file(void);
+static DWORD WINAPI tod_pgo_dump_thread(LPVOID)
+{
+    const char* e = getenv("TOD_PGO_DUMP_S");
+    int s = e ? atoi(e) : 10; if (s < 1) s = 1;
+    for (;;) { Sleep((DWORD)s * 1000u); const int rc = __llvm_profile_write_file(); fprintf(stderr, "[pgo] profile written (rc %d)\n", rc); }
+    return 0;
+}
+#endif
 int main(int argc, char** argv)
 {
+#if defined(TOD_PGO_GEN) && defined(_WIN32)
+    { HANDLE h = CreateThread(NULL, 0, tod_pgo_dump_thread, NULL, 0, NULL); if (h) CloseHandle(h); }
+#endif
     if (const char* d = getenv("TOD_START_DELAY_MS")) { const int ms = atoi(d); if (ms > 0 && ms < 20000) Sleep((DWORD)ms); }   /* usr123: a teleport-menu relaunch waits for the old process to go */
 #ifdef _WIN32
     tod_crash_install();   /* crash116: before any thread is created */

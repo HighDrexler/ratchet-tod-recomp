@@ -259,12 +259,40 @@ static std::string logo_path(bool make_dir)
 }
 
 /* Before the game is loaded (main.cpp, right after tod.ini): no logo yet -> no -no_legal this start. */
+/* RACiT 12/12 (issue #210, "black screen after compiling shaders"): the publisher logos play only when both boot movies are
+ * on disk. A dump without them (the player's log: l00_s00_inso_fmv.bik and l00_s00_logo_fmv.bik "No such file") left the
+ * game on a black screen with -no_legal off -- and on EVERY start, since the logo was never made. PS3_NO_FMV=1 (movies answer
+ * "not found") is the same case. Disc layout (<root>\PS3_GAME\USRDIR) and flattened (<root>\USRDIR) both count. */
+static bool boot_movies_present(void)
+{
+    const wchar_t* r = _wgetenv(L"PS3_VFS_ROOT");
+    if (!r || !*r) return false;
+    static const wchar_t* const kDirs[] = { L"\\PS3_GAME\\USRDIR", L"\\USRDIR" };
+    static const wchar_t* const kMovies[] = { L"\\built\\movies\\l00_s00_inso_fmv\\l00_s00_inso_fmv.bik",
+                                              L"\\built\\movies\\l00_s00_logo_fmv\\l00_s00_logo_fmv.bik" };
+    for (const wchar_t* d : kDirs) {
+        bool all = true;
+        for (const wchar_t* m : kMovies) {
+            const std::wstring f = std::wstring(r) + d + m;
+            if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) { all = false; break; }
+        }
+        if (all) return true;
+    }
+    return false;
+}
+
 extern "C" void tod_logo_argv(void)
 {
     const std::string out = logo_path(false);
     if (out.empty() || wexists(out)) return;
     const char* a = getenv("PS3_ARGV");
     if (!a || !strstr(a, "-no_legal")) return;
+    { const char* nf = getenv("PS3_NO_FMV");
+      if (nf && *nf && *nf != '0') { fprintf(stderr, "[logo] PS3_NO_FMV set: publisher logos stay off (no launcher logo this start)\n"); return; } }
+    if (!boot_movies_present()) {
+        fprintf(stderr, "[logo] boot movies not found under PS3_VFS_ROOT: publisher logos stay off (no launcher logo; the launcher shows the title text)\n");
+        return;
+    }
     std::string in = a, kept;
     size_t pos = 0;
     while (pos <= in.size()) {
