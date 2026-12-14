@@ -362,7 +362,7 @@ index 807bb731..f1419f44 100644
   * `get` that never happens and the render thread hangs (metropolis, ~270 s).
   * `next` is the offset just past the releasing method: everything before it
 diff --git a/libs/video/rsx_d3d12_engine.c b/libs/video/rsx_d3d12_engine.c
-index 3e6fb018..8d677014 100644
+index 0000000..0000000 100644
 --- a/libs/video/rsx_d3d12_engine.c
 +++ b/libs/video/rsx_d3d12_engine.c
 @@ -414,6 +414,8 @@ static void eng_wait_serv(HANDLE h)
@@ -374,7 +374,78 @@ index 3e6fb018..8d677014 100644
  static volatile LONG s_fs_left;   /* the window thread left exclusive full screen: the submit thread must ResizeBuffers before the next Present (else DXGI_ERROR_INVALID_CALL, black screen) */
  static ID3D12Device* s_dev;
  static u64 s_pc_adapter_id;   /* vendor/device/revision: the pipeline library is per GPU */
-@@ -3082,6 +3084,46 @@ static ID3D12DescriptorHeap* eng_make_heap(D3D12_DESCRIPTOR_HEAP_TYPE type, u32
+@@ -2220,7 +2222,7 @@ static void eng_collect_retired(void)
+  * release of every frame wait ~5.5 ms for the encode of the previous frame, log lane110/p2 "joins forced: obj_release x238 (1321 ms)"): the handle is queued
+  * and the real release (retired flag, view removal, retire list) runs at the next join/hand-over/collect, when the encode is done. The retire fence is
+  * s_fence_value + (records waiting at the CALL ? 1 : 0), evaluated at processing time = what the immediate path computes right after its join. */
+-typedef struct { u32 handle; u32 rec; } EngRelPend;
++typedef struct { u32 handle; u16 rec; u16 buf; } EngRelPend;   /* buf: a buffer handle (RSX_BUF_REL_DEFER), else an object */
+ #define ENG_REL_PEND_MAX 2048
+ static EngRelPend s_rel_pend[ENG_REL_PEND_MAX]; static unsigned long long s_rel_n_defer, s_rel_n_flush;   /* t_rel_hold: a lane coordinator join with lanes possibly in flight: no flush there */
+ static volatile u32 s_zown_gen;   /* lane111: moves when every object may have been replaced (shutdown, rescale): the coordinator's ahead-made snapshot objects are dropped */
+@@ -2244,11 +2246,15 @@ static void eng_obj_release_do(u32 handle, u32 rec)
+         s_retired_count++;
+     }
+ }
++static void eng_buffer_release_do(u32 h, int rec);
+ static void eng_rel_flush(void)
+ {
+     if (!s_rel_pn) return;
+     const u32 n = s_rel_pn; s_rel_pn = 0;
+-    for (u32 i = 0; i < n; i++) eng_obj_release_do(s_rel_pend[i].handle, s_rel_pend[i].rec);
++    for (u32 i = 0; i < n; i++) {
++        if (s_rel_pend[i].buf) eng_buffer_release_do(s_rel_pend[i].handle, s_rel_pend[i].rec);
++        else eng_obj_release_do(s_rel_pend[i].handle, s_rel_pend[i].rec);
++    }
+     s_rel_n_flush += n;
+ }
+ static void eng_obj_release(void* user, u32 handle)
+@@ -2256,7 +2262,7 @@ static void eng_obj_release(void* user, u32 handle)
+     s_lane_swc++;
+     (void)user;
+     if (s_enc_pending && !t_on_enc && !LB->spec && rel_defer_on() && s_rel_pn < ENG_REL_PEND_MAX) {
+-        s_rel_pend[s_rel_pn].handle = handle; s_rel_pend[s_rel_pn].rec = s_rec_count != 0;
++        s_rel_pend[s_rel_pn].handle = handle; s_rel_pend[s_rel_pn].rec = s_rec_count != 0; s_rel_pend[s_rel_pn].buf = 0;
+         s_rel_pn++; s_rel_n_defer++;
+         return;
+     }
+@@ -2853,13 +2859,31 @@ static void eng_collect_retired_buffers(void)
+         s_buf_free[s_buf_free_count++] = i;
+     }
+ }
+-static void eng_buffer_release(void* user, u32 h)
++/* perf 13/12 RSX_BUF_REL_DEFER (default 0 = off, =1 on: in-run A/B -3.0 +- 2.9 % fps, the join just moved to buffer_wrap; in-run A/B: TOD_AB_SWITCHES=RSX_BUF_REL_DEFER): a buffer released by the walker/B2 while the
++ * encode thread still encodes the previous frame no longer joins it (log: "joins forced: buffer_release x204 (355 ms)" per 4 s in the
++ * Metropolis fight, ~12% of the walker, and the enc_join hitches). Same as RSX_REL_DEFER for objects: the handle is queued and marked retired
++ * at the next join / hand-over / collect, with the retire fence s_fence_value + (records waiting at the CALL ? 1 : 0) taken then. */
++static void eng_buffer_release_do(u32 h, int rec)
+ {
+-    ENG_JOIN("buffer_release");
+-    (void)user;
+     if (!h || h > s_buf_count || !s_buf[h - 1] || s_buf_retired[h - 1]) return;
+     s_buf_retired[h - 1] = 1;
+-    s_buf_retired_fence[h - 1] = eng_retire_fence();
++    s_buf_retired_fence[h - 1] = s_fence_value + (rec ? 1 : 0);
++}
++static void eng_buffer_release(void* user, u32 h)
++{
++    (void)user;
++    static int s_on = -1, s_ab = 0;
++    if (s_on < 0) { const char* e = getenv("RSX_BUF_REL_DEFER"); extern int tod_ab_listed(const char*); s_ab = tod_ab_listed("RSX_BUF_REL_DEFER");
++                    s_on = (e && e[0] == '1'); fprintf(stderr, "[rel-defer] buffers: %s (RSX_BUF_REL_DEFER)\n", s_on ? "deferred while an encode runs" : "join"); }
++    extern int tod_ab_phase(void);
++    if (s_on && s_enc_pending && !t_on_enc && !LB->spec && rel_defer_on() && s_rel_pn < ENG_REL_PEND_MAX && !(s_ab && tod_ab_phase() == 0)) {
++        s_rel_pend[s_rel_pn].handle = h; s_rel_pend[s_rel_pn].rec = s_rec_count != 0; s_rel_pend[s_rel_pn].buf = 1;
++        s_rel_pn++; s_rel_n_defer++;
++        return;
++    }
++    ENG_JOIN("buffer_release");
++    if (s_rel_pn && !t_on_enc && !t_rel_hold && !LB->spec) eng_rel_flush();
++    eng_buffer_release_do(h, s_rec_count != 0);
+ }
+ 
+ /* ---- window ---------------------------------------------------------------- */
+@@ -3082,6 +3106,46 @@ static ID3D12DescriptorHeap* eng_make_heap(D3D12_DESCRIPTOR_HEAP_TYPE type, u32
  
  /* ---- device ---------------------------------------------------------------- */
  
@@ -421,7 +492,7 @@ index 3e6fb018..8d677014 100644
  /* The swap chain over s_hwnd at s_win_w x s_win_h for s_display: flip
   * model, three buffers; tearing allowed whenever the system supports it
   * outside exclusive full screen, so v-sync can be switched off while
-@@ -3107,7 +3149,7 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3107,7 +3171,7 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
      IDXGISwapChain1* sc1 = NULL;
      DXGI_SWAP_CHAIN_FULLSCREEN_DESC fsd = {0};
      fsd.Windowed = TRUE;
@@ -430,7 +501,7 @@ index 3e6fb018..8d677014 100644
      if (s_display == DISP_FULLSCREEN) {
          /* Exclusive: the swap chain owns the output. 04/11 menu110: it is made WINDOWED with ALLOW_MODE_SWITCH and put in
           * full screen below with SetFullscreenState, here, on the window thread, while the encode and present threads are
-@@ -3116,6 +3158,8 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3116,6 +3180,8 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
           * run a1: deadlock, "no flip" for ever). ALLOW_MODE_SWITCH lets the mode differ from the desktop's (RSX_WINDOW). */
          sd.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
          want_fs = 1;
@@ -439,7 +510,7 @@ index 3e6fb018..8d677014 100644
      }
      hr = CALL(factory, CreateSwapChainForHwnd, (IUnknown*)s_queue, s_hwnd, &sd, &fsd, NULL, &sc1);
      if (FAILED(hr) && s_display == DISP_FULLSCREEN) {
-@@ -3153,7 +3197,25 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3153,7 +3219,25 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
      if (want_fs) {
          /* The switch itself, on this (window) thread, nothing presenting. A refusal leaves a borderless window. */
          HRESULT fh = CALL(s_swap, SetFullscreenState, TRUE, NULL);
@@ -465,7 +536,7 @@ index 3e6fb018..8d677014 100644
              for (u32 i = 0; i < 3; i++) RELEASE(s_backbuf[i]);
              fh = CALL(s_swap, ResizeBuffers, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH);
              if (FAILED(fh)) { fprintf(stderr, "[rsx engine/d3d12] ResizeBuffers after full screen failed: 0x%08lX\n", (long)fh); return -1; }
-@@ -3162,6 +3224,12 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3162,6 +3246,12 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
                  CALL(s_dev, CreateRenderTargetView, s_backbuf[i], NULL, cpu_handle(s_backbuf_rtv_heap, s_rtv_step, i));
              }
              fprintf(stderr, "[RSX d3d12] exclusive full screen entered on the window thread\n");
@@ -478,7 +549,7 @@ index 3e6fb018..8d677014 100644
          } else {
              fprintf(stderr, "[rsx engine/d3d12] SetFullscreenState(TRUE) refused (0x%08lX); borderless instead\n", (long)fh);
              s_display = DISP_BORDERLESS;
-@@ -7414,12 +7482,20 @@ static void eng_fullscreen_restore(void)
+@@ -7414,12 +7504,20 @@ static void eng_fullscreen_restore(void)
      fence_wait(fence_signal());
      /* the window back to the whole screen first (asynchronous: this is not the window thread, which may be waiting for us) */
      SetWindowPos(s_hwnd, HWND_TOP, 0, 0, (int)s_win_w, (int)s_win_h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
@@ -502,7 +573,7 @@ index 3e6fb018..8d677014 100644
      eng_backbuf_rebuild("full screen");
  }
  
-@@ -7445,6 +7521,113 @@ static u32 eng_aa_target(u32 w, u32 h)
+@@ -7445,6 +7543,113 @@ static u32 eng_aa_target(u32 w, u32 h)
      return handle;
  }
  
@@ -616,7 +687,7 @@ index 3e6fb018..8d677014 100644
  /* ---- RSX_ENCODE_THREAD=1: the frame's command list is recorded on a thread of its own -------------------
   *
   * The walker produces the records of frame N (s_rec) while the encode thread records frame N-1 from the
-@@ -7662,7 +7845,7 @@ static void eng_submit_impl(u32 present_surface, int wait)
+@@ -7662,7 +7867,7 @@ static void eng_submit_impl(u32 present_surface, int wait)
      if (!s_walker_tid) s_walker_tid = GetCurrentThreadId();
      if (!s_ready) { ENG_JOIN("not_ready"); eng_rec_reset(); s_rt_mark = ~0u; eng_stage_submitted(0); s_vis_npending = 0; return; }
      if (s_fs_left && present_surface) { ENG_JOIN("fs_left"); eng_fullscreen_left(); }
@@ -625,7 +696,7 @@ index 3e6fb018..8d677014 100644
      eng_lanes_flatten();   /* RSX_LANES: the block lists become s_rec */
      if (!s_rec_count && !present_surface) return;
      double pt = pw_on() ? pw_t() : 0.0;
-@@ -7745,6 +7928,30 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
+@@ -7745,6 +7950,30 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
                      src = ao; shown = aa;
                  }
              }
@@ -656,7 +727,7 @@ index 3e6fb018..8d677014 100644
              D3D12_RESOURCE_STATES st = before;
              res_transition(dst, &st, D3D12_RESOURCE_STATE_RENDER_TARGET);
              res_transition(src->res, &src->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-@@ -7760,6 +7967,12 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
+@@ -7760,6 +7989,12 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
              }
              eng_fullscreen_pass_at(s_present_pso && !s_headless ? s_present_pso : s_blit_pso, rtv, s_win_w, s_win_h,
                                     obj_srv(shown), s_headless ? NULL : lvp, s_headless ? NULL : lrect);
@@ -669,7 +740,7 @@ index 3e6fb018..8d677014 100644
              if (windowed && s_overlay.render)   /* the port's overlay, over the finished frame */
                  s_overlay.render(s_dev, s_queue, s_list, (uint64_t)rtv.ptr, s_win_w, s_win_h, ENG_FRAMES);
              if (windowed) res_transition(dst, &st, D3D12_RESOURCE_STATE_PRESENT);
-@@ -8269,6 +8482,32 @@ static void eng_present(void* user, u32 surface)
+@@ -8269,6 +8504,32 @@ static void eng_present(void* user, u32 surface)
            s_stat_tex = s_stat_rt = s_stat_snap = s_stat_snap_reused = s_stat_buf = 0; } }
      if (!eng_owner(surface)) { eng_submit(0, 0); return; }
      eng_submit(surface, 0);
@@ -702,7 +773,7 @@ index 3e6fb018..8d677014 100644
      /* The frame grab shows what was presented: after FXAA when it is on. */
      eng_dump_frame(rsx_aa_mode() == 1 && s_aa_obj && !s_headless ? s_aa_obj : surface);
      s_pres_n++;
-@@ -8331,7 +8570,7 @@ static void eng_release_device(void)
+@@ -8331,7 +8592,7 @@ static void eng_release_device(void)
      if (s_swap && s_display == DISP_FULLSCREEN) CALL(s_swap, SetFullscreenState, FALSE, NULL);
      RELEASE(s_zero_cb); RELEASE(s_readback); s_readback_cap = 0; RELEASE(s_aux_alloc);
      RELEASE(s_null_tex); RELEASE(s_blit_pso); RELEASE(s_depth_pso); RELEASE(s_depth_pack_pso);
@@ -743,7 +814,7 @@ index 054eadcb..e0c52960 100644
  u32  rsx_d3d12_engine_debug_color(void);
  u32  rsx_d3d12_engine_readback_center(void);
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index 8b5045c0..3e52d7d2 100644
+index 0000000..0000000 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -2880,6 +2880,9 @@ static volatile float s_frame_shape;
@@ -817,6 +888,32 @@ index 8b5045c0..3e52d7d2 100644
                fprintf(stderr, "[frametime] t=%.0fs %.1f fps, mean %.1f ms, worst %.1f ms, %u of %u frames over 34 ms",
                        now - first, n / span, span * 1000.0 / n, worst, slow, n);
                /* The texture write-watch's work in the window, when it runs. */
+@@ -8939,7 +8980,24 @@ static void eng_query_method(u32 m, u32 arg)
+          * flickered out for single frames. Finish the GPU work up to here and
+          * deliver the counts before the fence lands. RSX_QUERY_NOSYNC=1 off. */
+         if (g_rsx_query_nosync < 0) g_rsx_query_nosync = getenv("RSX_QUERY_NOSYNC") ? 1 : 0;
+-        if (!g_rsx_query_nosync) g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_QUERY_FENCE);
++        /* perf 13/12: in-run A/B (TOD_AB_SWITCHES=RSX_QUERY_NOSYNC) and [query-sync] every 5 s: fences, walker ms waiting, longest. */
++        static int s_qab = -1; if (s_qab < 0) { extern int tod_ab_listed(const char*); s_qab = tod_ab_listed("RSX_QUERY_NOSYNC"); }
++        extern int tod_ab_phase(void);
++        const int nosync = g_rsx_query_nosync && !(s_qab && tod_ab_phase() == 0);
++        if (!nosync) {
++            static unsigned long long s_qn, s_qt, s_qmax, s_qlast; static LARGE_INTEGER s_qf;
++            LARGE_INTEGER q0, q1; if (!s_qf.QuadPart) QueryPerformanceFrequency(&s_qf); QueryPerformanceCounter(&q0);
++            g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_QUERY_FENCE);
++            QueryPerformanceCounter(&q1);
++            const unsigned long long d = (unsigned long long)(q1.QuadPart - q0.QuadPart);
++            s_qn++; s_qt += d; if (d > s_qmax) s_qmax = d;
++            if (!s_qlast) s_qlast = (unsigned long long)q1.QuadPart;
++            if ((unsigned long long)q1.QuadPart - s_qlast >= 5ull * (unsigned long long)s_qf.QuadPart) {
++                fprintf(stderr, "[query-sync] %llu query fences in 5 s, walker waited %.1f ms/s, longest %.2f ms (RSX_QUERY_NOSYNC=1 skips the wait)\n",
++                        s_qn, s_qt * 1000.0 / s_qf.QuadPart / 5.0, s_qmax * 1000.0 / s_qf.QuadPart);
++                s_qn = s_qt = s_qmax = 0; s_qlast = (unsigned long long)q1.QuadPart;
++            }
++        }
+         g.q_unflushed = 0;
+     }
+ }
 diff --git a/libs/video/rsx_present_pace.c b/libs/video/rsx_present_pace.c
 index 8294859f..9a987c0e 100644
 --- a/libs/video/rsx_present_pace.c
@@ -866,10 +963,20 @@ index e5b318f4..4093192b 100644
          const long long stuck = now_ms - since;
          if (stuck < wd_ms || now_ms - nat_move_t < wd_ms || (last_rec && now_ms - last_rec < wd_gap)) continue;
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 540d74f3..090785fc 100644
+index 540d74f3..cc965eee 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -227,8 +227,18 @@ void spu_dbg_e60(spu_context* ctx)
+@@ -24,6 +24,9 @@ int64_t ps3_guest_ticks(int64_t host_ticks);   /* sys_timer.c: the decrementer s
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <setjmp.h>
++#include <string.h>
++int tod_ab_phase(void);              /* in-run A/B, defined at the end of this file */
++int tod_ab_listed(const char* name);
+ /* Plain setjmp/longjmp save and restore the signal mask on macOS -- a system
+  * call each, on every SPURS job. Nothing in the SPU runtime touches the mask. */
+ #ifndef _WIN32
+@@ -227,8 +230,18 @@ void spu_dbg_e60(spu_context* ctx)
   * host SPU thread (longjmp to spu_run_with_halt) so the job stops AT the stop,
   * with ctx->status + the outbound mailbox value available for the dispatcher to
   * service. Env YDKJ_STOP_NOHALT restores the old (looping) behavior for A/B. */
@@ -888,7 +995,7 @@ index 540d74f3..090785fc 100644
      /* A lifted `stop` sets status and RETURNS to its caller -- for a SPURS
       * policy this is stop-and-signal: it returns up into the kernel/policy
       * service loop, which continues (i.e. the SPU "resumes" past the stop). That
-@@ -1160,6 +1170,7 @@ static __attribute__((noinline)) void spu_r35_fast_init(void)
+@@ -1160,6 +1173,7 @@ static __attribute__((noinline)) void spu_r35_fast_init(void)
  extern int g_ctw_on; static void spu_colltab_check(spu_context* ctx, const char* where); static void ctw_note(spu_context* ctx, uint32_t channel, uint32_t v);
  void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
  {
@@ -896,7 +1003,40 @@ index 540d74f3..090785fc 100644
      R35C(R35_WRCH);
      if (__builtin_expect(g_r35_on, 0)) { if (channel == MFC_Cmd) g_r35c[R35_WRCH_CMD]++; else if (channel == MFC_WrTagMask) g_r35c[R35_WRCH_TAGM]++; else if (channel == MFC_WrTagUpdate) g_r35c[R35_WRCH_TAGU]++; else g_r35c[R35_WRCH_OTH]++; }
      spu_abort_poll(ctx);
-@@ -1555,6 +1566,7 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1494,6 +1508,32 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+         if (s_spin_raw < 0) { const char* e = getenv("SPU_CHWAIT_SPIN_RAW_US"); s_spin_raw = e ? atoi(e) : 0; if (s_spin_raw < 0) s_spin_raw = 0; }
+         const int raw_coll = s_spin_raw > 0 && (ctx->image_id == 110 || ctx->image_id == 111);
+         const int spin_us = s_spin_us > 0 ? s_spin_us : (raw_coll ? s_spin_raw : 0);
++        /* SPU_RAW_PAUSE_US=<us> (perf 13/12): the two raw collision SPUs (images 110/111) poll with _mm_pause only -- no
++         * SwitchToThread, which can hand the core away for a whole quantum -- for up to <us> before parking. In the Metropolis
++         * street fight they parked ~30k + ~15k times a second, 98% of the waits under 50 us (hand-offs main -> 110 -> 111 -> main),
++         * each paying an OS sleep + wake while the PPU main spun on their result (func_004A2B78 & co, ~24% of the main thread).
++         * Default 40 on a CPU with 12+ logical processors, 0 (off) below that; SPU_RAW_PAUSE_US=0 = the old park at once. */
++        if (spin_us <= 0 && (ctx->image_id == 110 || ctx->image_id == 111)) {
++            static int s_pause_us = -1;
++            if (s_pause_us < 0) {
++                const char* e = getenv("SPU_RAW_PAUSE_US");
++                if (e) s_pause_us = atoi(e) > 0 ? atoi(e) : 0;
++                else { SYSTEM_INFO si; GetSystemInfo(&si); s_pause_us = si.dwNumberOfProcessors >= 12 ? 40 : 0; }
++                fprintf(stderr, "[spu-raw] pause-spin before parking: %d us (SPU_RAW_PAUSE_US)\n", s_pause_us);
++            }
++            static int s_pause_ab = -1;
++            if (s_pause_ab < 0) s_pause_ab = tod_ab_listed("SPU_RAW_PAUSE_US");
++            if (s_pause_us > 0 && !(s_pause_ab && tod_ab_phase() == 0)) {
++                LARGE_INTEGER q0, q, fq; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&fq);
++                const long long lim = (long long)s_pause_us * fq.QuadPart / 1000000;
++                for (;;) {
++                    for (int i = 0; i < 32; i++) _mm_pause();
++                    if (spu_ch_ready(ctx, channel)) return;
++                    QueryPerformanceCounter(&q);
++                    if (q.QuadPart - q0.QuadPart >= lim) break;
++                }
++            }
++        }
+         if (spin_us > 0) {
+             LARGE_INTEGER q0, q, fq; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&fq);
+             const long long lim = (long long)spin_us * fq.QuadPart / 1000000;
+@@ -1555,6 +1595,7 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
   * ===========================================================================*/
  u128 spu_rdch(spu_context* ctx, uint32_t channel)
  {
@@ -904,7 +1044,7 @@ index 540d74f3..090785fc 100644
      R35C(R35_RDCH);
      spu_abort_poll(ctx);
      { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
-@@ -1659,6 +1671,7 @@ int spu_raw_stop_fast(void)
+@@ -1659,6 +1700,7 @@ int spu_raw_stop_fast(void)
  
  uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
  {
@@ -912,7 +1052,7 @@ index 540d74f3..090785fc 100644
      if (__builtin_expect(s_abort_any, 0) && spu_raw_stop_fast()) spu_abort_poll(ctx);
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
-@@ -3485,6 +3498,7 @@ static volatile long s_ibv_ok, s_ibv_bad, s_ibv_nopeek;
+@@ -3485,6 +3527,7 @@ static volatile long s_ibv_ok, s_ibv_bad, s_ibv_nopeek;
  void spu_indirect_branch(spu_context* ctx)
  {
      R35C(R35_IB);
@@ -920,7 +1060,7 @@ index 540d74f3..090785fc 100644
      if (__builtin_expect(s_ib_fast != 1, 0)) {
          SPU_IB_TAIL(spu_ib_cold(ctx));
      }
-@@ -3799,7 +3813,7 @@ void spu_indirect_branch_full(spu_context* ctx)
+@@ -3799,7 +3842,7 @@ void spu_indirect_branch_full(spu_context* ctx)
                      uint32_t mypr = PMR8(sea + 0xB00 + cur * 0x20 + 0x18 + lane);
                      /* SPURS_PM_STARVE_MS=<n> (default 0 = off): a workload pinned to THIS lane only (priority nonzero on no other lane) and
                       * LOWER than ours is starved while a shared higher-priority job holds the lane (ToD 07/11 Sargasso: wid 11 prio 7 on all
@@ -929,6 +1069,46 @@ index 540d74f3..090785fc 100644
                       * only the anim watchdog moved it, one command per second). After n ms of this run the poll yields to it anyway. */
                      static int s_starve_ms = -1;
                      if (s_starve_ms < 0) { const char* e = getenv("SPURS_PM_STARVE_MS"); s_starve_ms = e ? atoi(e) : 0; if (s_starve_ms < 0) s_starve_ms = 0; }
+@@ -4733,4 +4776,37 @@ void spu_hle_note_get(spu_context* spu, uint32_t ea, uint32_t lsa, uint32_t size
+ 
+ #ifdef __cplusplus
+ }
+-#endif
+\ No newline at end of file
++#endif
++/* In-run A/B (perf 13/12): TOD_AB_PERIOD_S=<s> with TOD_AB_SWITCHES=<NAME,NAME,...> turns each listed switch off in even
++ * periods and leaves it as configured in odd ones, so one run compares both settings on the same scene (the fight escalates,
++ * separate runs differ by 10-20 fps). The log v2 tick rows carry "ab": the fraction of that second's frames in odd periods.
++ * tod_ab_phase(): -1 without TOD_AB_PERIOD_S, else 0/1. tod_ab_listed(name): 1 when name is in TOD_AB_SWITCHES (call once,
++ * cache it). Switches wired: SPU_RAW_PAUSE_US, SPURS_HANDOFF, SPURS_KERNEL_SPIN_US, SPURS_LANE_PAUSE_US. */
++int tod_ab_phase(void)
++{
++    static volatile long long s_per = -1;
++    static long long s_fq;
++    long long per = s_per;
++    if (per < 0) {
++        LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_fq = f.QuadPart;
++        const char* e = getenv("TOD_AB_PERIOD_S");
++        per = e ? (long long)(atof(e) * (double)f.QuadPart) : 0;
++        if (per < 0) per = 0;
++        s_per = per;
++    }
++    if (!per) return -1;
++    LARGE_INTEGER q; QueryPerformanceCounter(&q);
++    return (int)((q.QuadPart / per) & 1);
++}
++int tod_ab_listed(const char* name)
++{
++    const char* l = getenv("TOD_AB_SWITCHES");
++    if (!l || !getenv("TOD_AB_PERIOD_S")) return 0;
++    const size_t n = strlen(name);
++    for (const char* p = l; (p = strstr(p, name)) != NULL; p += n)
++        if ((p == l || p[-1] == ',') && (p[n] == 0 || p[n] == ',')) {
++            fprintf(stderr, "[ab] %s alternates off/on every %s s (TOD_AB_PERIOD_S)\n", name, getenv("TOD_AB_PERIOD_S"));
++            return 1;
++        }
++    return 0;
++}
 diff --git a/runtime/spu/spu_coll_ring.inc b/runtime/spu/spu_coll_ring.inc
 index 43144491..03bf5eae 100644
 --- a/runtime/spu/spu_coll_ring.inc
@@ -2742,3 +2922,178 @@ index 00000000..68543326
 +
 +static int F_PRO(NC* n)    { return lc_run(n, 110, igCollBroadSpu_spu_func_00002640); }
 +static int F_V122A0(NC* n) { return lc_run(n, 111, igcollspu_spu_func_000122A0); }
+diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
+index 0000000..0000000 100644
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -1986,6 +1986,8 @@ static int spurs_dispatch_slot(struct SpursInst* si, u32 sn, u32 enabled, int ti
+  * occupies only its own slot; a later runnable producer can use another slot.
+  * Admission and lifecycle state are serialized per instance. Guest execution
+  * never runs under that lock, and only a genuine return releases contention. */
++int tod_ab_phase(void);        /* spu_channels.c: in-run A/B (TOD_AB_PERIOD_S / TOD_AB_SWITCHES) */
++int tod_ab_listed(const char* name);
+ static int getenv_cpu_stats_cached(void) { static int s = -1; if (s < 0) s = getenv("SPURS_CPU_STATS") ? 1 : 0; return s; }
+ 
+ /* SPURS_WAKE_GUARD=1 (default 0): the PM workers sleep at most SPURS_WAKE_GUARD_US (default 500, rounded UP to whole ms: the
+@@ -2095,6 +2097,26 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+     { extern void tl_name(const char*, int); char nb[64]; snprintf(nb, sizeof nb, "SPURS %08X lane%u", si->ea, (unsigned)slot->spu_num); tl_name(nb, 100 + (int)slot->spu_num + (si->nspus > 1 ? 0 : 50)); }   /* TOD_TIMELINE */
+     spl_acq(&si->lock, __func__, __LINE__);
+     for (;;) {
++        /* SPURS_LANE_PAUSE_US=<us> (perf 13/12, default 0 = off): a lane of a multi-lane instance polls its busy flag with
++         * _mm_pause for up to <us> before it sleeps, so a dispatch right behind its last run skips the condvar wake-up
++         * (the [lhand] to_next_run ~57 us). The lock is released while it polls. */
++        if (!slot->busy && !si->stopping && si->nspus > 1) {
++            static int s_lp = -1, s_lp_ab = 0;
++            if (s_lp < 0) { const char* e = getenv("SPURS_LANE_PAUSE_US"); s_lp_ab = tod_ab_listed("SPURS_LANE_PAUSE_US"); s_lp = e ? atoi(e) : 0; if (s_lp < 0) s_lp = 0;
++                if (s_lp) fprintf(stderr, "[cellSpurs] lane pause-spin before sleeping: %d us (SPURS_LANE_PAUSE_US)\n", s_lp); }
++            if (s_lp > 0 && !(s_lp_ab && tod_ab_phase() == 0)) {
++                spl_rel(&si->lock);
++                LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
++                const long long lim = (long long)s_lp * f.QuadPart / 1000000;
++                for (;;) {
++                    for (int k = 0; k < 32; k++) YieldProcessor();
++                    if (*(volatile int*)&slot->busy || si->stopping) break;
++                    QueryPerformanceCounter(&b);
++                    if (b.QuadPart - a.QuadPart > lim) break;
++                }
++                spl_acq(&si->lock, __func__, __LINE__);
++            }
++        }
+         while (!slot->busy && !si->stopping) {
+             const int gms = si->nspus > 1 ? spurs_wake_guard_ms() : 0;
+             if (!gms) spl_sleep(spurs_slot_wake() ? &slot->wake_cv : &si->wake, &si->lock, INFINITE, __func__, __LINE__);
+@@ -2205,7 +2227,8 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+          * decision, same lock order si->lock -> registry) instead of waiting for the coordinator to
+          * wake up and scan: that wake-up costs ~90-150 us between consecutive runs on a lane. */
+         { static int s_ho = -1; if (s_ho < 0) { const char* e = getenv("SPURS_HANDOFF"); s_ho = e ? atoi(e) : 0; }
+-          if (s_ho && !si->stopping) {
++          static int s_ho_ab = -1; if (s_ho_ab < 0) s_ho_ab = tod_ab_listed("SPURS_HANDOFF");
++          if (s_ho && !si->stopping && !(s_ho_ab && tod_ab_phase() == 0)) {
+               spl_acq(&s_workload_registry_lock, __func__, __LINE__);
+               si->handoffs += spurs_dispatch_slot(si, slot->spu_num, vm_read32(si->ea + SPURS_WKL_ENABLED), 0);
+               spl_rel(&s_workload_registry_lock);
+@@ -2246,9 +2269,10 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+     static int s_spin_us = -1;
+     if (s_spin_us < 0) { const char* e = getenv("SPURS_KERNEL_SPIN_US"); s_spin_us = e ? atoi(e) : 0;
+         fprintf(stderr, "[cellSpurs] coordinator wait: %s (%d us)\n", s_spin_us ? "spin" : "1 ms condvar", s_spin_us); }
++    static int s_spin_ab = -1; if (s_spin_ab < 0) s_spin_ab = tod_ab_listed("SPURS_KERNEL_SPIN_US");
+     while (!si->stopping) {
+         int timed_out = 0;
+-        if (s_spin_us > 0 && !si->kick_pass_idle) {
++        if (s_spin_us > 0 && !si->kick_pass_idle && !(s_spin_ab && tod_ab_phase() == 0)) {
+             /* The PPU kicks with inline atomics on the instance line, which never
+              * signal the condvar: poll the ready/signal bytes instead of sleeping
+              * a timer tick per kick. */
+@@ -2560,8 +2584,8 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
+     /* SPURS_RCS_NOLOCK=1 (aud104, default off): the store is one byte on the instance line (a single store on hardware); the readyCount
+      * mirror is never read. Taking si->lock + the registry lock made the caller (ToD's synth tick) wait for the coordinator's whole
+      * dispatch pass / a lane's bookkeeping, 10-115 ms under load. Validate lock-free, store, wake the coordinator. */
+-    { static int nl = -1; if (nl < 0) { const char* e = getenv("SPURS_RCS_NOLOCK"); nl = (e && e[0] == '1'); }
+-      if (nl) {
++    { static int nl = -1, nl_ab = 0; if (nl < 0) { const char* e = getenv("SPURS_RCS_NOLOCK"); nl_ab = tod_ab_listed("SPURS_RCS_NOLOCK"); nl = (e && e[0] == '1'); }
++      if (nl && !(nl_ab && tod_ab_phase() == 0)) {
+           struct SpursInst* si2 = spurs_inst_find((u32)(uintptr_t)spurs);
+           if (si2 && si2->kernel_live && !si2->stopping && !si2->starting && s_workloads[wid].in_use && s_workloads[wid].spurs_ea == si2->ea) {
+               s_workloads[wid].readyCount = value;
+diff --git a/libs/video/rsx_logv2.c b/libs/video/rsx_logv2.c
+index 032ffd32..d0b9ea57 100644
+--- a/libs/video/rsx_logv2.c
++++ b/libs/video/rsx_logv2.c
+@@ -195,6 +195,7 @@ static void compact_file(double now)
+     if (s_f) v2_event("compacted", "\"kept_lines\":%llu,\"dropped_ticks\":%llu,\"rule\":\"old ticks thinned to 1 in 10 (seq %% 10 == 0), first/last %.0f s and all events kept\"", kept, dropped, V.keep_s);
+ }
+ 
++static unsigned s_ab_on; static int s_ab_have;   /* in-run A/B (spu_channels.c tod_ab_phase): frames this tick in odd periods */
+ void v2_frame(double ft_ms, unsigned frame, unsigned draws)
+ {
+     if (!v2_enabled() || !s_f) return;
+@@ -206,6 +207,7 @@ void v2_frame(double ft_ms, unsigned frame, unsigned draws)
+         e = getenv("TOD_LOGV2_ANOM_GAP_S"); V.anom_gap = e ? atof(e) : 30.0;
+         e = getenv("TOD_LOGV2_CAP_MB"); V.cap_bytes = (e ? atof(e) : 200.0) * 1048576.0; e = getenv("TOD_LOGV2_KEEP_S"); V.keep_s = e ? atof(e) : 3600.0; V.cap_next = now + 60.0; }
+     { LARGE_INTEGER q; QueryPerformanceCounter(&q); if (V.haveq) { const double m = (double)(q.QuadPart - V.lastq.QuadPart) * 1000.0 / (double)s_qf.QuadPart; if (ft_ms <= 0.0) ft_ms = m; } V.lastq = q; V.haveq = 1; }
++    { extern int tod_ab_phase(void); const int ph = tod_ab_phase(); s_ab_have = ph >= 0; if (ph > 0) s_ab_on++; }
+     if (ft_ms > 0.0) {
+         V.n++; V.sum += ft_ms; if (ft_ms > V.mx) V.mx = ft_ms;
+         if (ft_ms > 34.0) V.slow++;
+@@ -233,6 +235,8 @@ void v2_frame(double ft_ms, unsigned frame, unsigned draws)
+              "\"table\":{\"surf\":%u,\"surf_cap\":%u,\"zeta\":%u,\"zeta_cap\":%u}%s%s%s%s%s%s%s%s",
+              V.seq++, V.supp_hitch_tot, fps, V.n ? V.sum / V.n : 0.0, V.mx, p99, V.slow, V.big, V.n, draws,
+              g_v2_stat[0], g_v2_stat[1], g_v2_stat[2], g_v2_stat[3], ext[0] ? "," : "", ext, have_vr ? "," : "", vr, thr[0] ? "," : "", thr, eg[0] ? "," : "", eg);
++    if (s_ab_have) { const size_t bl = strlen(body); snprintf(body + bl, sizeof body - bl, ",\"ab\":%.2f", V.n ? (double)s_ab_on / V.n : 0.0); }
++    s_ab_on = 0;
+     put_line("tick", body);
+     /* the VRAM budget Windows gives us changed (another program took or gave back video memory: Discord capture, a browser, ...) */
+     if (have_vr && budget) {
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 2b40de91..f281116a 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -805,6 +805,58 @@ static void si_dump(const char* path)
+                 s_si_ck[i][3] & 0x7FFFFFFFu, s_si_cc[i]);
+     fclose(f);
+ }
++/* PS3_SAMPLE_INCL_HITCH_MS=<ms> (perf 13/12, with PS3_SAMPLE_INCL): when two engine presents are more than <ms> apart, print
++ * what the main thread was doing in that gap, from this sampler's samples: "[hitch-samp] gap N ms (frame F), S samples:
++ * guest x% host-exe y% other-module z%" (other module = mostly OS waits), then the top innermost guest functions with the
++ * next two guest callers. Up to 300 reports. */
++extern "C" volatile uint32_t g_ppu_frame_counter;
++extern "C" unsigned long long ps3_qpc_us(void);
++struct SiHs { unsigned long long t; uint32_t g[3]; uint8_t where; };
++static SiHs s_hs[4096]; static unsigned s_hs_n;
++static int si_hitch_ms(void)
++{
++    static int ms = -1;
++    if (ms < 0) { const char* e = getenv("PS3_SAMPLE_INCL_HITCH_MS"); ms = e ? atoi(e) : 0; if (ms < 0) ms = 0; }
++    return ms;
++}
++static void si_hitch_note(unsigned long long t, const uint32_t* seen, int ns, int where)
++{
++    SiHs& h = s_hs[s_hs_n++ & 4095];
++    h.t = t; h.where = (uint8_t)where;
++    for (int i = 0; i < 3; i++) h.g[i] = i < ns ? (seen[i] & 0x7FFFFFFFu) : 0;
++}
++static void si_hitch_check(unsigned long long now)
++{
++    const int ms = si_hitch_ms();
++    static uint32_t lastf; static unsigned long long lastt; static int reports;
++    const uint32_t f = g_ppu_frame_counter;
++    if (f == lastf) return;
++    const unsigned long long t0 = lastt;
++    lastf = f; lastt = now;
++    if (!t0 || now - t0 <= (unsigned long long)ms * 1000ull || reports >= 300) return;
++    reports++;
++    struct Agg { uint32_t g[3]; unsigned n; } agg[64]; int na = 0; unsigned tot = 0, wh[3] = { 0, 0, 0 };
++    const unsigned n = s_hs_n, lim = n > 4096 ? 4096 : n;
++    for (unsigned i = 0; i < lim; i++) {
++        const SiHs& h = s_hs[(n - 1 - i) & 4095];
++        if (h.t <= t0) break;
++        if (h.t > now) continue;
++        tot++; if (h.where < 3) wh[h.where]++;
++        int k = 0; for (; k < na; k++) if (agg[k].g[0] == h.g[0]) break;
++        if (k == na) { if (na >= 64) continue; agg[na].g[0] = h.g[0]; agg[na].g[1] = h.g[1]; agg[na].g[2] = h.g[2]; agg[na].n = 0; na++; }
++        agg[k].n++;
++    }
++    if (!tot) return;
++    fprintf(stderr, "[hitch-samp] gap %.1f ms (frame %u), %u samples: guest %.0f%% host-exe %.0f%% other-module %.0f%%\n",
++            (now - t0) / 1000.0, f, tot, 100.0 * wh[0] / tot, 100.0 * wh[1] / tot, 100.0 * wh[2] / tot);
++    for (int r = 0; r < 6; r++) {
++        int b = -1; for (int k = 0; k < na; k++) if (agg[k].n && (b < 0 || agg[k].n > agg[b].n)) b = k;
++        if (b < 0) break;
++        fprintf(stderr, "[hitch-samp]   %4.1f%% func_%08X < %08X < %08X\n", 100.0 * agg[b].n / tot, agg[b].g[0], agg[b].g[1], agg[b].g[2]);
++        agg[b].n = 0;
++    }
++    fflush(stderr);
++}
+ struct SiArg { HANDLE th; uintptr_t sbase; char path[260]; unsigned us; };
+ static DWORD WINAPI si_thread(LPVOID p)
+ {
+@@ -887,7 +939,9 @@ static DWORD WINAPI si_thread(LPVOID p)
+                     if (!s_si_rv[i]) { s_si_rv[i] = key; s_si_rvc[i] = 1; s_si_rvn[i] = spin ? 0 : 1; break; }
+                 }
+             }
++            if (si_hitch_ms()) si_hitch_note(ps3_qpc_us(), seen, ns, g0 ? 0 : (off >= 0x40000000u ? 2 : 1));
+         }
++        if (si_hitch_ms()) si_hitch_check(ps3_qpc_us());
+         Sleep(a->us >= 1000 ? a->us / 1000 : 1);
+         if (GetTickCount64() >= nextdump) { char pn[300]; static int idx; snprintf(pn, sizeof pn, "%s.%03d", a->path, idx++); si_dump(pn); nextdump = GetTickCount64() + 10000; }
+     }
