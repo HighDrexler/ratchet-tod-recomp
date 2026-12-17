@@ -49,6 +49,24 @@ bool wexists(const std::string& p)
     if (MultiByteToWideChar(CP_UTF8, 0, p.c_str(), -1, w, 1024) <= 0) return false;
     return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
 }
+/* 15/12: the first grabber (11/12) keyed the logo out of black; the movie has it on a starfield, so it saved a whole dark
+ * frame (1920x1056, no logo). A file that is a full frame or has no alpha is that old result: delete it, cut a new one. */
+bool stale_logo(const std::string& p)
+{
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, p.c_str(), -1, w, 1024) <= 0) return false;
+    FILE* f = _wfopen(w, L"rb");
+    if (!f) return false;
+    unsigned char h[26] = {0};
+    const size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (n < 26 || memcmp(h + 12, "IHDR", 4) != 0) return true;
+    const unsigned wd = (unsigned)h[16] << 24 | (unsigned)h[17] << 16 | (unsigned)h[18] << 8 | h[19];
+    const unsigned ht = (unsigned)h[20] << 24 | (unsigned)h[21] << 16 | (unsigned)h[22] << 8 | h[23];
+    const bool bad = h[25] != 6 || (wd >= 1280 && ht * 16 >= wd * 8);   /* no alpha, or frame-shaped (a logo is ~2.7:1) */
+    if (bad) { DeleteFileW(w); fprintf(stderr, "[logo] %s is the old full-frame grab (%ux%u): deleted, a new one is cut this start\n", p.c_str(), wd, ht); }
+    return bad;
+}
 void wmkdir(const std::string& p)
 {
     wchar_t w[1024];
@@ -284,7 +302,7 @@ static bool boot_movies_present(void)
 extern "C" void tod_logo_argv(void)
 {
     const std::string out = logo_path(false);
-    if (out.empty() || wexists(out)) return;
+    if (out.empty() || (wexists(out) && !stale_logo(out))) return;
     const char* a = getenv("PS3_ARGV");
     if (!a || !strstr(a, "-no_legal")) return;
     { const char* nf = getenv("PS3_NO_FMV");

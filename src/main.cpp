@@ -648,8 +648,19 @@ static void fifo_kick(void)
 {
     if (s_kick_event) SetEvent(s_kick_event);
 }
-static int guest_usleep_hook(uint32_t, uint64_t)
+static int guest_usleep_hook(uint32_t lr, uint64_t usec)
 {
+    /* RACiT perf pass 2026-12-15 (found in Quest for Booty, same code here): func_005AB320 creates a raw SPU
+     * (syscall 0xA0) and then sleeps 100 ms (func_005A7108(100) -> usleep, return address 0x005AB354). Our raw
+     * SPU threads are running when the syscall returns, so the sleep only holds up level entry (two SPUs =
+     * 200 ms with every other thread idle). TOD_RAWSPU_SLEEP=1 keeps it. */
+    static int keep_rawspu_sleep = -1;
+    if (keep_rawspu_sleep < 0) { const char* e = getenv("TOD_RAWSPU_SLEEP"); keep_rawspu_sleep = (e && e[0] == '1') ? 1 : 0; }
+    if (!keep_rawspu_sleep && lr == 0x005AB354u && usec == 100000u) {
+        static int n = 0;
+        if (n++ < 4) fprintf(stderr, "[rawspu] skipped the 100 ms sleep after sys_raw_spu_create (TOD_RAWSPU_SLEEP=1 keeps it)\n");
+        return 1;                        /* 1: done, no sleep */
+    }
     if (vm_read32(ppu_hle_inject_base + 0x2000u) != vm_read32(ppu_hle_inject_base + 0x2004u))
         fifo_kick();
     return 0;                            /* 0: still sleep as asked */

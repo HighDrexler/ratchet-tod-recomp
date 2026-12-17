@@ -180,6 +180,35 @@ def main():
             variants[m.group(1)] = variants.get(m.group(1), 0) + 1
             groups.setdefault(m.group(1), []).append((int(m.group(2), 16), f))
     entries_out = []
+    # 15/12: captures of the SAME LS region (address and size) that differ in a few words: those words are data the job
+    # changes (a counter, a flag), not code. Each capture hashed its own value into the code ranges, so neither lift ever
+    # matched again at run time (ToD wid0: two 14 KB captures at 0x4000 differing only at 0x78A4). Lift such a region ONCE,
+    # with every capture's entries, and leave the differing 8-byte blocks out of the hashed ranges.
+    region = {}
+    for f in files:
+        m = NAME_RE.match(os.path.basename(f))
+        if m and variants[m.group(1)] <= a.max_variants:
+            region.setdefault((int(m.group(2), 16), int(m.group(3), 16)), []).append(f)
+    region_skip, region_ents, region_mask = set(), {}, {}
+    for (rl, rs), fl in region.items():
+        if len(fl) < 2:
+            continue
+        raws = [open(f, "rb").read() for f in fl]
+        if any(len(r) != rs for r in raws):
+            continue
+        diff = sorted({i for r in raws[1:] for i in range(0, rs, 8) if r[i:i + 8] != raws[0][i:i + 8]})
+        if len(diff) * 8 > rs // 64:      # more than ~1.5% differs: really different code, lift them apart
+            continue
+        un = set()
+        for f in fl:
+            ef = f[:-4] + ".ent"
+            if os.path.exists(ef):
+                un |= set(int(l, 0) for l in open(ef).read().split())
+        region_ents[fl[0]] = un
+        region_mask[fl[0]] = set(diff)
+        region_skip |= set(fl[1:])
+        print(f"region LS 0x{rl:05X} ({rs} B): {len(fl)} captures differ in {len(diff)} 8-byte block(s) -> one lift, "
+              f"{len(un)} entries, those blocks left out of the hash")
     reloc_out = []
     reloc_seen = set()
     tmp_elf = os.path.join(a.out, "_dynovl_tmp.elf")
@@ -213,7 +242,9 @@ def main():
                 l = l.strip()
                 if l:
                     ents.append(int(l, 0))
-        ents = sorted(set(e for e in ents if lsa <= e < lsa + size and e % 4 == 0))
+        if f in region_skip:
+            continue
+        ents = sorted(set(e for e in ents + sorted(region_ents.get(f, ())) if lsa <= e < lsa + size and e % 4 == 0))
         if not ents:
             print(f"skip {f}: no entry points")
             continue
@@ -257,6 +288,17 @@ def main():
             else:
                 rr.append([s0, e0])
         ranges = [(s0, e0 - s0) for s0, e0 in rr if e0 > s0]
+        if region_mask.get(f):
+            cut = []
+            for s0, ln in ranges:
+                run = None
+                for i in range(s0, s0 + ln, 8):
+                    if i in region_mask[f]:
+                        if run: cut.append(tuple(run)); run = None
+                    elif run: run[1] += 8
+                    else: run = [i, 8]
+                if run: cut.append(tuple(run))
+            ranges = cut
         if not ranges:
             print(f"skip {name}: no lifted functions"); continue
         entries_out.append((name, prefix, code_hash(raw, ranges), lsa, size, raw[ho:ho + 16], ho, ranges))
