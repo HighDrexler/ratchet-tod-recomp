@@ -1,8 +1,298 @@
+diff --git a/libs/audio/audio_stretch.h b/libs/audio/audio_stretch.h
+new file mode 100644
+index 00000000..893702cb
+--- /dev/null
++++ b/libs/audio/audio_stretch.h
+@@ -0,0 +1,180 @@
++/* audio_stretch.h -- pitch-preserving time stretch for the audio output (WSOLA).
++ *
++ * The game writes its sound on the CPU. A PC that cannot make the 187.5 blocks a
++ * second a PS3's SPU always makes has no sound for the difference, and playing
++ * what there is with silence between makes the crackle: 5 ms holes, many a
++ * second. Here the sound is played a little longer instead: same pitch, no holes.
++ * With nothing to stretch (a stall) it carries on from the sound just played, and
++ * fades out if that goes on.
++ *
++ * Overlap-add of 1024-sample Hann frames every 512 samples. At ratio 1 a frame
++ * follows the last exactly and the sum is the input, sample for sample. Otherwise
++ * each frame is taken near where the ratio says, at the spot that best continues
++ * the last one, so waveforms line up in the overlap (no comb filtering, no clicks).
++ *
++ * All state lives in one struct; no allocation, no locks: one thread only. */
++#ifndef AUDIO_STRETCH_H
++#define AUDIO_STRETCH_H
++
++#include <math.h>
++#include <string.h>
++
++#define AST_FRAME   1024u               /* samples per channel: 21 ms at 48 kHz */
++#define AST_HOP     512u                /* output per step */
++#define AST_SEARCH  288                 /* how far a frame may move each way: 6 ms */
++#define AST_RING    32768u              /* input kept, played and not: 680 ms */
++#define AST_MASK    (AST_RING - 1u)
++#define AST_DEC     4                   /* the search compares every 4th sample */
++#define AST_FADE_STEPS 8u               /* no new input for this many steps (85 ms): fade out */
++
++typedef struct {
++    float ring[AST_RING * 2];           /* stereo input */
++    float win[AST_FRAME];
++    float ola[AST_FRAME * 2];           /* output being summed */
++    float out[AST_HOP * 2];             /* a finished hop */
++    unsigned out_pos;                   /* samples of out[] already taken; AST_HOP = none left */
++    unsigned long long wr;              /* input samples ever written */
++    unsigned long long a_prev;          /* where the last frame came from */
++    double nom;                         /* where the ratio says the next frame comes from */
++    double ratio;                       /* output time / input time */
++    float gain;                         /* the fade, 0..1 */
++    unsigned dry;                       /* steps with no new input */
++    unsigned long long wr_seen;
++    int started;
++    unsigned long long dry_steps, stretched_steps, steps, fades;   /* for the report */
++} audio_stretch;
++
++static void ast_init(audio_stretch* s)
++{
++    memset(s, 0, sizeof *s);
++    const double pi = 3.14159265358979323846;
++    /* Periodic Hann: frames AST_HOP apart sum to exactly 1. */
++    for (unsigned i = 0; i < AST_FRAME; i++) s->win[i] = (float)(0.5 - 0.5 * cos(2.0 * pi * i / AST_FRAME));
++    s->ratio = 1.0; s->gain = 1.0f; s->out_pos = AST_HOP;
++}
++
++/* Samples per channel waiting to be played, in time as they will sound at ratio 1. */
++static double ast_level(const audio_stretch* s)
++{
++    if (!s->started) return (double)s->wr;
++    const double d = (double)s->wr - s->nom;
++    return (d > 0.0 ? d : 0.0) + (double)(AST_HOP - s->out_pos);
++}
++
++static void ast_push(audio_stretch* s, const float* stereo, unsigned n)
++{
++    for (unsigned i = 0; i < n; i++) {
++        const unsigned w = (unsigned)(s->wr & AST_MASK);
++        s->ring[w * 2] = stereo[i * 2]; s->ring[w * 2 + 1] = stereo[i * 2 + 1];
++        s->wr++;
++    }
++}
++
++static void ast_set_ratio(audio_stretch* s, double r)
++{
++    if (fabs(r - 1.0) < 0.002) r = 1.0;
++    s->ratio = r;
++}
++
++static inline float ast_mono(const audio_stretch* s, unsigned long long p)
++{
++    const unsigned w = (unsigned)(p & AST_MASK);
++    return s->ring[w * 2] + s->ring[w * 2 + 1];
++}
++
++/* How well the AST_HOP samples at a match those at b, -1..1. */
++static float ast_match(const audio_stretch* s, unsigned long long a, unsigned long long b, int step)
++{
++    float ab = 0.0f, aa = 1e-9f, bb = 1e-9f;
++    for (unsigned i = 0; i < AST_HOP; i += (unsigned)step) {
++        const float x = ast_mono(s, a + i), y = ast_mono(s, b + i);
++        ab += x * y; aa += x * x; bb += y * y;
++    }
++    return ab / sqrtf(aa * bb);
++}
++
++/* Sum in the next frame and finish a hop. 0 if the input has not filled the first frame. */
++static int ast_step(audio_stretch* s)
++{
++    if (!s->started) {
++        if (s->wr < AST_FRAME) return 0;
++        s->started = 1;
++        s->a_prev = s->wr - AST_FRAME;
++        s->nom = (double)s->a_prev;
++    } else {
++        const unsigned long long natural = s->a_prev + AST_HOP;
++        const unsigned long long newest = s->wr - AST_FRAME;      /* the last whole frame */
++        /* The past that is still safely in the ring. */
++        const unsigned long long oldest = s->wr > AST_RING - AST_FRAME * 2u ? s->wr - (AST_RING - AST_FRAME * 2u) : 0u;
++        unsigned long long a;
++        if (s->ratio == 1.0 && natural <= newest && natural >= oldest) {
++            a = natural;                                          /* exact: no search, no change to the sound */
++            s->nom = (double)a;
++        } else {
++            s->nom += (double)AST_HOP / s->ratio;
++            if (s->nom > (double)newest) s->nom = (double)newest;  /* ran out: no debt, reuse what was played */
++            if (s->nom < (double)oldest) s->nom = (double)oldest;
++            const unsigned long long c = (unsigned long long)s->nom;
++            unsigned long long lo = c > oldest + AST_SEARCH ? c - AST_SEARCH : oldest;
++            unsigned long long hi = c + AST_SEARCH;
++            if (hi > newest) hi = newest;
++            /* Dry, a frame right behind the last would repeat it: look further back
++             * so the loop is at least a period long. */
++            if (c == newest && lo + AST_SEARCH * 2 > hi) lo = hi > oldest + AST_SEARCH * 2 ? hi - AST_SEARCH * 2 : oldest;
++            a = c; float best = -2.0f;
++            for (unsigned long long p = lo; p <= hi; p += AST_DEC) {
++                const float m = ast_match(s, p, natural, AST_DEC);
++                if (m > best) { best = m; a = p; }
++            }
++            for (unsigned long long p = a > lo + AST_DEC ? a - AST_DEC + 1 : lo; p <= a + AST_DEC - 1 && p <= hi; p++) {
++                const float m = ast_match(s, p, natural, 2);
++                if (m > best) { best = m; a = p; }
++            }
++            s->stretched_steps++;
++        }
++        s->a_prev = a;
++    }
++    /* The fade: only a real stall, not a slow writer. */
++    s->steps++;
++    if (s->wr == s->wr_seen) { s->dry++; s->dry_steps++; } else s->dry = 0;
++    s->wr_seen = s->wr;
++    const float want = s->dry >= AST_FADE_STEPS ? 0.0f : 1.0f;
++    if (want == 0.0f && s->gain > 0.0f) s->fades++;
++    for (unsigned i = 0; i < AST_FRAME; i++) {
++        const unsigned w = (unsigned)((s->a_prev + i) & AST_MASK);
++        s->ola[i * 2]     += s->win[i] * s->ring[w * 2];
++        s->ola[i * 2 + 1] += s->win[i] * s->ring[w * 2 + 1];
++    }
++    const float g0 = s->gain, dg = (want - g0) / AST_HOP * 2.0f;    /* a whole fade takes 5 ms */
++    float g = g0;
++    for (unsigned i = 0; i < AST_HOP; i++) {
++        if (dg > 0.0f ? g < want : g > want) { g += dg; if (dg > 0.0f ? g > want : g < want) g = want; }
++        s->out[i * 2] = s->ola[i * 2] * g; s->out[i * 2 + 1] = s->ola[i * 2 + 1] * g;
++    }
++    s->gain = g;
++    memmove(s->ola, s->ola + AST_HOP * 2, AST_HOP * 2 * sizeof(float));
++    memset(s->ola + AST_HOP * 2, 0, AST_HOP * 2 * sizeof(float));
++    s->out_pos = 0;
++    return 1;
++}
++
++/* n samples per channel of output. 0 (and no output) if there is nothing yet at
++ * all, which is only before the first frame. */
++static int ast_pull(audio_stretch* s, float* stereo, unsigned n)
++{
++    unsigned got = 0;
++    while (got < n) {
++        if (s->out_pos >= AST_HOP && !ast_step(s)) {
++            if (!got) return 0;
++            memset(stereo + got * 2, 0, (n - got) * 2 * sizeof(float));
++            return 1;
++        }
++        unsigned k = AST_HOP - s->out_pos;
++        if (k > n - got) k = n - got;
++        memcpy(stereo + got * 2, s->out + s->out_pos * 2, k * 2 * sizeof(float));
++        s->out_pos += k; got += k;
++    }
++    return 1;
++}
++
++#endif /* AUDIO_STRETCH_H */
 diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
-index 63dcd422..10d8f283 100644
+index 63dcd422..cdba8e21 100644
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -320,7 +320,9 @@ static unsigned __stdcall audio_render_thread_func(void* arg)
+@@ -135,6 +135,13 @@
+     u32                  buf_size;       /* buffer size in bytes */
+     u64                  read_index;     /* current read position (block index) */
+     u64                  write_index;    /* where the game is writing */
++    /* The read index the game sees. Late-writer mode (below): it moves on the clock and read_index is the
++     * playback cursor; otherwise the two are the same. */
++    u64                  pub_index;
++    unsigned             pub_steps, pub_finished_base;
++    int                  lw_anchored;    /* late writer: pub_finished_base lined up with the ring */
++    unsigned             lw_held;        /* ticks the published index has been held */
++    unsigned             lw_hold_frame, lw_hold_fin;   /* game frame and finished count when the hold began */
+     float                level;          /* cellAudioSetPortLevel gain, 0..1 */
+     /* For address reporting to guest */
+     u64                  port_addr;      /* guest-visible buffer address */
+@@ -170,6 +177,89 @@
+ static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
+ static unsigned long long g_audio_gaps, g_audio_gap_blocks;   /* AUDIO_GAPS totals */
+ 
++/* ---------------------------------------------------------------------------
++ * Late writer (AUDIO_LATE_WRITER=0: off, as before 2026-12-18)
++ *
++ * ToD and QfB make their sound on an SPU job once a frame: it fills port 0's
++ * ring (8 blocks, 42.7 ms) up to the block before the read index, each block
++ * in 1-3 draft passes and then the finished block from one LS address (0x15800
++ * in both games, SPU_DMA_RANGE traces 2026-12-18). At 60 fps a frame is ~3
++ * blocks. On a slow PC, under ~27 fps, a frame outlasts the ring: the read
++ * index ran past the writer, read empty and half-written blocks, and the game
++ * -- it writes while its position differs from the read index -- then wrote
++ * BEHIND it, so the whole ring played as silence. A player's video (23-33 fps):
++ * ~35 ms holes every ~90 ms, 40% of the sound gone. ACiT had exactly this (its
++ * v89-v99) and this is its cure, ported:
++ *   - pub_index, the index the game sees, moves on the clock with the period
++ *     events, as on the PS3 (held a step when 6 ahead of the writer);
++ *   - read_index is the playback cursor: each block the game has FINISHED goes,
++ *     in order, at once, into a time stretcher (audio_stretch.h, ACiT's);
++ *   - the device is fed from the stretcher: at full supply sample for sample;
++ *     short of blocks, the sound plays a little longer at the same pitch
++ *     instead of stopping.
++ * The finishing LS address is learnt from the PUT order (the last PUT into a
++ * block before the next block's first; AUDIO_FINAL_LSA=<hex> sets it). A port
++ * the game fills some other way (no such PUT) plays as before. Every 30 s, if
++ * the game fell short, one "[cellAudio] in the last 30 s" line says by how much.
++ * -----------------------------------------------------------------------*/
++#include "audio_stretch.h"
++#define AUDIO_LW_BLOCKS 32u
++#if defined(__clang__) || defined(__GNUC__)
++#define LW_LD(x)    __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
++#define LW_ST(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
++#define LW_INC(x)   __atomic_fetch_add(&(x), 1u, __ATOMIC_RELAXED)
++#else
++#define LW_LD(x)    (x)
++#define LW_ST(x, v) ((x) = (v))
++#define LW_INC(x)   InterlockedIncrement((volatile LONG*)&(x))
++#endif
++static volatile u8  s_blk_done[CELL_AUDIO_PORT_MAX][AUDIO_LW_BLOCKS];  /* finished by the game, not read yet */
++static volatile u8  s_port_done_seen[CELL_AUDIO_PORT_MAX];             /* the port is filled that way */
++static volatile u32 s_finished[CELL_AUDIO_PORT_MAX];                   /* blocks finished, ever */
++static volatile u32 s_last_fin[CELL_AUDIO_PORT_MAX];                   /* last finished block + 1; 0 = none */
++static volatile u32 s_final_lsa;                                       /* learnt; 0 = not yet */
++static int s_lw_on = -1;
++static int s_lw_active;              /* this mix runs the late-writer path (mixer thread only) */
++static audio_stretch s_st;
++static u32 s_q_target = 6, s_q_base = 6;   /* blocks kept in the stretcher: 6 (32 ms), +2 per dropout, up to 24 */
++static unsigned s_pub_steps, s_late_skips, s_late_fades, s_lw_sound;
++static float s_last_out[2];
++static int s_splice;
++
++/* On an SPU thread, after the PUT's copy. */
++static void audio_put_hook(uint32_t ea, uint32_t lsa, uint32_t size)
++{
++    if (ea < 0x58000000u || ea >= 0x58000000u + CELL_AUDIO_PORT_MAX * 0x200000u) return;
++    const int p = (int)((ea - 0x58000000u) / 0x200000u);
++    const AudioPortSlot* port = &s_ports[p];
++    if (!port->in_use || !port->buffer || !port->port_addr) return;
++    const u32 bb = CELL_AUDIO_BLOCK_SAMPLES * (u32)port->param.nChannel * 4u;
++    const u32 off = ea - (u32)port->port_addr;
++    if (!bb || size != bb || off >= port->buf_size || off % bb) return;
++    const u32 blk = off / bb;
++    if (blk >= AUDIO_LW_BLOCKS) return;
++    lsa &= 0x3FFFFu;
++    if (!s_final_lsa) {
++        /* Learn: the last PUT into a block before one into another block. 16 alike in a row settle it. */
++        static u32 last_blk[CELL_AUDIO_PORT_MAX], last_lsa[CELL_AUDIO_PORT_MAX], cand, votes;
++        if (last_blk[p] && last_blk[p] - 1u != blk) {
++            if (last_lsa[p] == cand) votes++; else { cand = last_lsa[p]; votes = 1; }
++            if (votes >= 16) {
++                s_final_lsa = cand;
++                fprintf(stderr, "[cellAudio] port %d: the game finishes each block with a PUT from LS 0x%05X: "
++                        "playing finished blocks only, through the time stretch (AUDIO_LATE_WRITER=0 turns it off)%c", p, cand, 10);
++            }
++        }
++        last_blk[p] = blk + 1u; last_lsa[p] = lsa;
++        return;
++    }
++    if (lsa != s_final_lsa) return;
++    LW_ST(s_blk_done[p][blk], (u8)1);
++    LW_ST(s_last_fin[p], blk + 1u);
++    s_port_done_seen[p] = 1;
++    LW_INC(s_finished[p]);
++}
++
+ /* The host's hold on the output (dod3: DOD3_UNFOCUSED, the window out of
+  * focus). 1: mixed as usual, played as silence. 2: paused -- the ports are
+  * not read and the title is not notified, so its audio (music, a movie's
+@@ -320,7 +410,9 @@
          warm = 1;
          MemoryBarrier();
          s_ring_tail = (LONG)(t + n);
@@ -13,7 +303,7 @@ index 63dcd422..10d8f283 100644
      }
      return 0;
  }
-@@ -647,7 +649,8 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+@@ -647,7 +739,8 @@
      HRESULT hr = s_wasapi_render->lpVtbl->GetBuffer(s_wasapi_render, num_samples, &buf);
      if (SUCCEEDED(hr) && buf) {
          memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
@@ -23,6 +313,320 @@ index 63dcd422..10d8f283 100644
      }
  }
  
+@@ -798,7 +891,7 @@
+         { static int wp = -1; if (wp < 0) wp = getenv("AUDIO_WRITEPOS") ? 1 : 0;
+           if (wp) {
+               static u8 was[CELL_AUDIO_PORT_MAX][32]; static u32 hist[CELL_AUDIO_PORT_MAX][32]; static u32 total[CELL_AUDIO_PORT_MAX];
+-              const u32 pub = (u32)(port->read_index % nblock);
++              const u32 pub = (u32)(port->pub_index % nblock);
+               for (u32 b = 0; b < nblock && b < 32; b++) {
+                   const float* bp = port->buffer + b * CELL_AUDIO_BLOCK_SAMPLES * nch;
+                   int nz = 0;
+@@ -825,7 +918,10 @@
+                        lag = e ? atoi(e) : 0;
+                        if (lag < 0) lag = 0; }
+         const u32 lag_b = (u32)lag < nblock - 1u ? (u32)lag : nblock - 2u;
+-        u32 block_idx = (u32)((port->read_index + nblock - lag_b) % nblock);
++        /* Late-writer mode: the cursor's block if the game has finished it, else nothing from this port yet. */
++        const int by_put = s_lw_active && s_port_done_seen[p] && nblock <= AUDIO_LW_BLOCKS;
++        u32 block_idx = by_put ? (u32)(port->read_index % nblock) : (u32)((port->read_index + nblock - lag_b) % nblock);
++        if (by_put && !LW_LD(s_blk_done[p][block_idx])) continue;
+         u32 block_offset = block_idx * CELL_AUDIO_BLOCK_SAMPLES * nch;
+         float* src = port->buffer + block_offset;
+ 
+@@ -883,7 +979,7 @@
+                           fprintf(stderr, "[audio-gap] port %d: %u block(s) (%.1f ms) not written in time, "
+                                   "ending at frame %u; ring [%s] published %u\n", p, run[p],
+                                   run[p] * CELL_AUDIO_BLOCK_SAMPLES * 1000.0 / CELL_AUDIO_SAMPLE_RATE,
+-                                  g_rsx_engine_frame, map, (unsigned)(port->read_index % nblock));
++                                  g_rsx_engine_frame, map, (unsigned)(port->pub_index % nblock));
+                       }
+                   }
+                   run[p] = 0; heard[p] = 1;
+@@ -1093,13 +1189,19 @@
+          * preventing stale PCM from replaying when a producer stalls, the
+          * cleared block is an observable consumption signal for producers. */
+         memset(src, 0, CELL_AUDIO_BLOCK_SAMPLES * nch * sizeof(float));
++        if (by_put) {   /* read: the clock (audio_pub_tick) publishes, not this */
++            LW_ST(s_blk_done[p][block_idx], (u8)0);
++            port->read_index++;
++            continue;
++        }
+ 
+         /* Keep the monotonic counter for tags/timestamps, but publish the
+          * ring slot to the guest. SurMixer multiplies this value by the block
+          * size directly; an unbounded counter walks beyond the audio buffer. */
+         port->read_index++;
++        port->pub_index = port->read_index;
+         if (port->read_idx_addr)
+-            vm_write64((u32)port->read_idx_addr, port->read_index % nblock);
++            vm_write64((u32)port->read_idx_addr, port->pub_index % nblock);
+     }
+ 
+     mutex_unlock(&s_audio_mutex);
+@@ -1165,9 +1267,193 @@
+ #endif
+ 
+ #ifdef _WIN32
++
++/* ---- late writer: the clock, the feed, the output (mixer thread) ---- */
++
++/* Is a running port filled by finished-block PUTs? */
++static int audio_lw_any(void)
++{
++    if (s_lw_on <= 0 || !s_final_lsa) return 0;
++    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++)
++        if (s_ports[p].in_use && s_ports[p].running && s_ports[p].buffer && s_port_done_seen[p]) return 1;
++    return 0;
++}
++
++/* Samples in the stretcher beyond its frame, in blocks. */
++static double audio_st_blocks(void)
++{
++    const double d = ast_level(&s_st) - AST_FRAME;
++    return d > 0.0 ? d / CELL_AUDIO_BLOCK_SAMPLES : 0.0;
++}
++
++/* One step of the index the game sees, per block of real time. Held once when
++ * it gets 6 ahead of what the game has finished, then counted again from there
++ * (ACiT's rule), and while the whole ring is unread. Never held for long: this
++ * writer writes only when the index it sees moves, so a lasting hold starves it
++ * (run new3c_tr, 2026-12-18: an index held at a whole ring past the writer for
++ * 60 s while the game ran on: nothing written, silence). */
++static void audio_pub_tick(void)
++{
++    mutex_lock(&s_audio_mutex);
++    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
++        AudioPortSlot* port = &s_ports[p];
++        if (!port->in_use || !port->running || !port->buffer || !s_port_done_seen[p]) continue;
++        const u32 nblock = (u32)port->param.nBlock;
++        if (!nblock || nblock > AUDIO_LW_BLOCKS) continue;
++        u32 done = 0;
++        for (u32 b = 0; b < nblock; b++) done += LW_LD(s_blk_done[p][b]);
++        int step = done < nblock;
++        const unsigned finished = LW_LD(s_finished[p]);
++        const int lag = (int)(port->pub_steps - (finished - port->pub_finished_base));
++        if (step) {
++            if (lag >= 6 || lag < -32) port->pub_finished_base = finished - port->pub_steps;
++            if (lag >= 6) step = 0;
++        }
++        { static int tr = -1; static ULONGLONG t0; static unsigned held_n, ticks_n;
++          if (tr < 0) tr = getenv("AUDIO_LW_TRACE") ? 1 : 0;
++          if (tr) { ticks_n++; held_n += !step; const ULONGLONG tn = GetTickCount64();
++            if (tn - t0 >= 1000) { extern uint32_t g_rsx_engine_frame;
++              fprintf(stderr, "[lw-trace] port %d pub %llu read %llu finished %u lag %d done %u last %u held %u/%u ticks frame %u%c",
++                      p, (unsigned long long)port->pub_index, (unsigned long long)port->read_index, finished, lag, done,
++                      (unsigned)LW_LD(s_last_fin[p]), held_n, ticks_n, (unsigned)g_rsx_engine_frame, 10);
++              held_n = ticks_n = 0; t0 = tn; } } }
++        if (!step) continue;
++        port->pub_steps++;
++        s_pub_steps++;
++        port->pub_index++;
++        if (port->read_idx_addr)
++            vm_write64((u32)port->read_idx_addr, port->pub_index % nblock);
++    }
++    mutex_unlock(&s_audio_mutex);
++}
++
++/* Before a mix: is there anything to play from the ports filled by PUT? Read
++ * blocks are cleared and the game writes in order, so the first finished block
++ * from the cursor on is the next to play (the cursor moves on its own only when
++ * a port starts, or if the writer lapped it: *skipped). Late = such a port has
++ * none, and no other port wants mixing. *paced = a port not filled by PUT is
++ * running: mix to keep the output fed. */
++static int audio_game_late(u32* skipped, int* paced)
++{
++    *skipped = 0;
++    int late = 0, other = 0, put = 0;
++    mutex_lock(&s_audio_mutex);
++    for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
++        AudioPortSlot* port = &s_ports[p];
++        if (!port->in_use || !port->running || !port->buffer) continue;
++        const u32 nblock = (u32)port->param.nBlock;
++        if (!s_port_done_seen[p] || !nblock || nblock > AUDIO_LW_BLOCKS) { other = 1; continue; }
++        put = 1;
++        const u32 cur = (u32)(port->read_index % nblock);
++        if (LW_LD(s_blk_done[p][cur])) continue;
++        u32 d = 1;
++        while (d < nblock && !LW_LD(s_blk_done[p][(cur + d) % nblock])) d++;
++        if (d == nblock) { late = 1; continue; }
++        port->read_index += d;
++        if (d > *skipped) *skipped = d;
++        s_splice = 1;
++    }
++    mutex_unlock(&s_audio_mutex);
++    *paced = other || !put;
++    return late && !other;
++}
++
++/* Everything the game has finished goes into the stretcher at once. */
++static void audio_feed_stretcher(void)
++{
++    for (int n = 0; n < 16; n++) {
++        u32 skipped = 0; int paced = 0;
++        const int late = audio_game_late(&skipped, &paced);
++        if (skipped) s_late_skips++;
++        if (late || (paced && audio_st_blocks() >= (double)s_q_target)) return;
++        audio_mix_one_block();
++        /* After a jump the new block does not follow the last one: glide into it over 2 ms. */
++        if (s_splice) {
++            for (u32 i = 0; i < 96; i++) {
++                const float g = (float)i / 96.0f;
++                s_mix_buffer[i * 2]     = s_mix_buffer[i * 2] * g     + s_last_out[0] * (1.0f - g);
++                s_mix_buffer[i * 2 + 1] = s_mix_buffer[i * 2 + 1] * g + s_last_out[1] * (1.0f - g);
++            }
++            s_splice = 0;
++        }
++        s_last_out[0] = s_mix_buffer[(CELL_AUDIO_BLOCK_SAMPLES - 1) * 2];
++        s_last_out[1] = s_mix_buffer[(CELL_AUDIO_BLOCK_SAMPLES - 1) * 2 + 1];
++        if (!s_lw_sound)
++            for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i += 8) if (s_mix_buffer[i] != 0.0f) { s_lw_sound = 1; break; }
++        ast_push(&s_st, s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++    }
++}
++
++/* One block from the stretcher, at the ratio the level asks for. The game
++ * writes in bursts (~3 blocks a frame at 60 fps), nothing to act on: stretching
++ * starts when under a block is left and then fills back to the target, so at
++ * full supply the ratio is exactly 1. A short dip barely stretches; a lasting
++ * shortage settles where it must. */
++static void audio_output_stretched(float* out)
++{
++    static double smooth = 1.0;
++    static int filling;
++    const double have = audio_st_blocks();
++    const double err = (double)s_q_target - have;
++    double r = 1.0;
++    if (have < 1.0) filling = 1; else if (err <= 0.0) filling = 0;
++    if (filling) r = 1.02 + (err > 0.0 ? err : 0.0) * 0.1;
++    else if (err < -20.0) r = 0.92;
++    else if (err < -6.0) r = 0.97;
++    if (r > 1.8) r = 1.8;
++    smooth += (r - smooth) * 0.1;
++    if (r == 1.0 && fabs(smooth - 1.0) < 0.01) smooth = 1.0;
++    ast_set_ratio(&s_st, smooth);
++    if (!ast_pull(&s_st, out, CELL_AUDIO_BLOCK_SAMPLES))
++        memset(out, 0, CELL_AUDIO_BLOCK_SAMPLES * 2 * sizeof(float));
++}
++
++/* Every 30 s, if the sound was ever short: how much was stretched, how often it
++ * stopped altogether (a dropout: nothing new for 85 ms), and how many blocks a
++ * second the game finished of the 187.5 it should (under that = the CPU is
++ * short). A dropout with sound keeps 2 more blocks in hand (up to 24 = 128 ms);
++ * a quiet minute gives them back. */
++static void audio_late_report(void)
++{
++    static ULONGLONG t0; static unsigned f0, quiet; static unsigned long long st0, n0, fades0;
++    const ULONGLONG t = GetTickCount64();
++    if (s_st.fades < fades0 || s_st.steps < n0) { fades0 = s_st.fades; st0 = s_st.stretched_steps; n0 = s_st.steps; }   /* stretcher reset */
++    if (s_st.fades != fades0) {
++        s_late_fades += (unsigned)(s_st.fades - fades0); fades0 = s_st.fades;
++        if (s_lw_sound && s_q_target < 24) {
++            s_q_target += 2;
++            fprintf(stderr, "[cellAudio] the game fell behind the audio: keeping %u blocks (%u ms) in hand from now on%c",
++                    s_q_target, s_q_target * CELL_AUDIO_BLOCK_SAMPLES * 1000u / CELL_AUDIO_SAMPLE_RATE, 10);
++        }
++    }
++    s_lw_sound = 0;
++    const unsigned finished = LW_LD(s_finished[0]);
++    if (!t0) { t0 = t; f0 = finished; s_pub_steps = 0; st0 = s_st.stretched_steps; n0 = s_st.steps; }
++    if (t - t0 < 30000) return;
++    const double sec = (double)(t - t0) / 1000.0;
++    const unsigned long long st = s_st.stretched_steps - st0, n = s_st.steps - n0;
++    if (s_late_fades || s_late_skips || st)
++        fprintf(stderr, "[cellAudio] in the last 30 s: stretched %u%% of the time, %u dropouts, %u jumps, game finished %.1f blocks/s, "
++                "read index %.1f/s (in hand %u blocks)%c",
++                n ? (unsigned)(st * 100u / n) : 0u, s_late_fades, s_late_skips, (finished - f0) / sec, s_pub_steps / sec, s_q_target, 10);
++    quiet = s_late_fades ? 0 : quiet + 1;
++    if (quiet >= 2 && s_q_target > s_q_base) { s_q_target -= 2; quiet = 0; }
++    s_late_skips = s_late_fades = 0; s_pub_steps = 0;
++    f0 = finished; st0 = s_st.stretched_steps; n0 = s_st.steps;
++    t0 = t;
++}
++
+ static unsigned __stdcall audio_mix_thread_func(void* arg)
+ {
+     (void)arg;
++    /* Late writer: on unless AUDIO_LATE_WRITER=0; AUDIO_FINAL_LSA=<hex> skips the learning;
++     * AUDIO_LATE_TARGET=<blocks> (2-24, default 6) is the reserve kept in the stretcher. */
++    { const char* e = getenv("AUDIO_LATE_WRITER"); s_lw_on = !(e && e[0] == '0');
++      const char* f = getenv("AUDIO_FINAL_LSA"); if (f && *f) s_final_lsa = (u32)strtoul(f, NULL, 16) & 0x3FFFFu;
++      const char* q = getenv("AUDIO_LATE_TARGET");
++      if (q && atoi(q) >= 2 && atoi(q) <= 24) s_q_target = s_q_base = (u32)atoi(q);
++      ast_init(&s_st);
++      if (s_lw_on) { extern void (*g_audio_put_hook)(uint32_t, uint32_t, uint32_t); g_audio_put_hook = audio_put_hook; } }
+     /* The mixer is what keeps the device fed: MMCSS "Pro Audio" puts it in
+      * the scheduler class Windows reserves for audio engines, ahead of every
+      * normal and high-priority thread of the game; without avrt (or if it
+@@ -1313,8 +1599,23 @@
+             audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+             continue;
+         }
+-        /* Mix and submit one block */
+-        audio_mix_one_block();
++        /* Mix and submit one block -- in late-writer mode the index the game
++         * sees steps here, everything it has finished goes to the stretcher, and
++         * the block for the device comes out of that. */
++        { static int was_active;
++          s_lw_active = audio_lw_any();
++          if (s_lw_active != was_active) {
++              if (!s_lw_active) ast_init(&s_st);   /* back to direct reads: drop what is left */
++              was_active = s_lw_active;
++          } }
++        if (s_lw_active) {
++            audio_pub_tick();
++            audio_feed_stretcher();
++            audio_output_stretched(s_mix_buffer);
++            audio_late_report();
++        } else {
++            audio_mix_one_block();
++        }
+         if (g_audio_hold) memset(s_mix_buffer, 0, sizeof s_mix_buffer);
+         /* AUDIO_PEAK=1: report the mixed block's peak amplitude periodically so
+          * "is any port producing sound" is answerable (LBP Bink movie audio). */
+@@ -1611,6 +1912,14 @@
+     port->param.nBlock   = nblk;
+     port->read_index  = 0;
+     port->write_index = 0;
++    port->pub_index   = 0;
++    port->pub_steps   = 0;
++    port->pub_finished_base = LW_LD(s_finished[found]);
++    for (u32 b = 0; b < AUDIO_LW_BLOCKS; b++) LW_ST(s_blk_done[found][b], (u8)0);
++    s_port_done_seen[found] = 0;
++    LW_ST(s_last_fin[found], 0u);
++    port->lw_anchored = 0;
++    port->lw_held = 0;
+     port->level       = 1.0f;
+ 
+     /* Allocate the audio buffer in GUEST memory so portAddr/readIndexAddr are
+@@ -1669,6 +1978,7 @@
+ 
+     s_ports[portNum].in_use  = 0;
+     s_ports[portNum].running = 0;
++    s_port_done_seen[portNum] = 0;
+ 
+     mutex_unlock(&s_audio_mutex);
+     return CELL_OK;
+@@ -1752,8 +2062,8 @@
+         mutex_unlock(&s_audio_mutex);
+         return CELL_AUDIO_ERROR_PARAM;
+     }
+-    u64 t = port->read_index + blockNo - (port->read_index % nblk);
+-    if (blockNo < port->read_index % nblk) t += nblk;
++    u64 t = port->pub_index + blockNo - (port->pub_index % nblk);
++    if (blockNo < port->pub_index % nblk) t += nblk;
+     mutex_unlock(&s_audio_mutex);
+ 
+     vm_write64(tag_ea, t);
+@@ -1773,7 +2083,7 @@
+         return CELL_AUDIO_ERROR_PARAM;
+ 
+     mutex_lock(&s_audio_mutex);
+-    u64 global_counter = s_ports[portNum].read_index;
++    u64 global_counter = s_ports[portNum].pub_index;
+     mutex_unlock(&s_audio_mutex);
+     if (tag > global_counter)
+         return CELL_AUDIO_ERROR_TAG_NOT_FOUND;
 diff --git a/libs/audio/ds_player.c b/libs/audio/ds_player.c
 new file mode 100644
 index 00000000..590603e9
@@ -1587,10 +2191,50 @@ index 00000000..2ad1e2bf
 +void cellPad_host_ds_haptic_kick(float amp, unsigned ms, float f0, float f1, float crack) { (void)amp; (void)ms; (void)f0; (void)f1; (void)crack; }
 +#endif
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index a220c1bd..acf002bd 100644
+index a220c1bd..cc6248fd 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
-@@ -1986,6 +1986,8 @@ static int spurs_dispatch_slot(struct SpursInst* si, u32 sn, u32 enabled, int ti
+@@ -1904,6 +1904,30 @@
+     const u32 ea = si->ea;
+     struct SpursPmSlot* slot = &si->slots[sn];
+     int done_slot = 0;
++    /* Priority first, as the real kernel (and RPCS3's spursKernel1SelectWorkload) chooses: among the workloads that are
++     * ready (readyCount / signal) and may run on this lane, the best priority on the lane wins (1 = best, 0 = not on this
++     * lane); round robin only among equals. This loop used to take the next ready workload in cursor order whatever its
++     * priority. ToD 2026-12-18, 3 host cores: a freed lane 2 went to PhysColl (wid 10, priority 8 on lanes 0-2, whose jobs
++     * then spin in-job) instead of SharedJobList0 (wid 0, priority 4 on lane 2 ONLY, the animation jobs): PhysColl ended up
++     * on all three lanes, wid 0 ready and never run, the PPU parked in func_0048DCB0 for good (8 of 12 runs froze).
++     * SPURS_PRIO_DISPATCH=0 = the old cursor order. */
++    u32 best_pr = 0;
++    { static int s_prio = -1; if (s_prio < 0) { const char* e = getenv("SPURS_PRIO_DISPATCH"); s_prio = !(e && e[0] == '0'); }
++      static int s_lv = -1; if (s_lv < 0) { const char* e = getenv("SPURS_READY_LEVEL"); s_lv = (e && *e && *e != '0') ? 1 : 0; }
++      if (s_prio) {
++        const u32 sig = vm_read16(ea + SPURS_WKL_SIGNAL1);
++        for (u32 w = 0; w < 16; w++) {
++            if (!(enabled & (0x80000000u >> w)) || vm_read8(ea + SPURS_WKL_STATE1 + w) != 2 ||
++                !s_workloads[w].in_use || s_workloads[w].spurs_ea != ea) continue;
++            const u32 pr = vm_read8(ea + SPURS_WKL_INFO1 + w * SPURS_WKL_INFO_SZ + 0x18 + sn);
++            if (!pr) continue;
++            const u32 mc = vm_read8(ea + SPURS_WKL_MAXCONT + w);
++            if (!mc || si->active[w] >= mc || !spurs_resolve_pm(w)) continue;
++            const u32 rd = vm_read8(ea + SPURS_WKL_READY1 + w);
++            const int k = s_lv ? (rd > si->active[w] || (sig & (0x8000u >> w))) : (rd || (sig & (0x8000u >> w)));
++            if (k && (!best_pr || pr < best_pr)) best_pr = pr;
++        }
++      } }
+             for (int pass = 0; pass < (spurs_lane_aff() ? 2 : 1) && !done_slot; pass++)
+             for (u32 checked = 0; checked < 16; checked++) {
+                 u32 wid = si->cursor;
+@@ -1933,6 +1957,8 @@
+                 int kicked = s_level ? (ready > si->active[wid] || (signal & (0x8000u >> wid)))
+                                      : (ready || (signal & (0x8000u >> wid)));
+                 if (s_level && !kicked) continue;
++                if (best_pr && (!kicked || vm_read8(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 0x18 + sn) > best_pr))
++                    continue;   /* a better-priority (or a ready) workload wants this lane: see best_pr above */
+                 if (kicked) si->idle[wid] = 0;
+                 /* SPURS_STRICT_READY=1: like the real kernel, never enter a workload
+                  * that has neither a readyCount nor a signal. The idle back-off below
+@@ -1986,6 +2012,8 @@
   * occupies only its own slot; a later runnable producer can use another slot.
   * Admission and lifecycle state are serialized per instance. Guest execution
   * never runs under that lock, and only a genuine return releases contention. */
@@ -1599,7 +2243,7 @@ index a220c1bd..acf002bd 100644
  static int getenv_cpu_stats_cached(void) { static int s = -1; if (s < 0) s = getenv("SPURS_CPU_STATS") ? 1 : 0; return s; }
  
  /* SPURS_WAKE_GUARD=1 (default 0): the PM workers sleep at most SPURS_WAKE_GUARD_US (default 500, rounded UP to whole ms: the
-@@ -2095,6 +2097,26 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+@@ -2095,6 +2123,26 @@
      { extern void tl_name(const char*, int); char nb[64]; snprintf(nb, sizeof nb, "SPURS %08X lane%u", si->ea, (unsigned)slot->spu_num); tl_name(nb, 100 + (int)slot->spu_num + (si->nspus > 1 ? 0 : 50)); }   /* TOD_TIMELINE */
      spl_acq(&si->lock, __func__, __LINE__);
      for (;;) {
@@ -1626,7 +2270,7 @@ index a220c1bd..acf002bd 100644
          while (!slot->busy && !si->stopping) {
              const int gms = si->nspus > 1 ? spurs_wake_guard_ms() : 0;
              if (!gms) spl_sleep(spurs_slot_wake() ? &slot->wake_cv : &si->wake, &si->lock, INFINITE, __func__, __LINE__);
-@@ -2205,7 +2227,8 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+@@ -2205,7 +2253,8 @@
           * decision, same lock order si->lock -> registry) instead of waiting for the coordinator to
           * wake up and scan: that wake-up costs ~90-150 us between consecutive runs on a lane. */
          { static int s_ho = -1; if (s_ho < 0) { const char* e = getenv("SPURS_HANDOFF"); s_ho = e ? atoi(e) : 0; }
@@ -1636,7 +2280,7 @@ index a220c1bd..acf002bd 100644
                spl_acq(&s_workload_registry_lock, __func__, __LINE__);
                si->handoffs += spurs_dispatch_slot(si, slot->spu_num, vm_read32(si->ea + SPURS_WKL_ENABLED), 0);
                spl_rel(&s_workload_registry_lock);
-@@ -2246,9 +2269,10 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+@@ -2246,9 +2295,10 @@
      static int s_spin_us = -1;
      if (s_spin_us < 0) { const char* e = getenv("SPURS_KERNEL_SPIN_US"); s_spin_us = e ? atoi(e) : 0;
          fprintf(stderr, "[cellSpurs] coordinator wait: %s (%d us)\n", s_spin_us ? "spin" : "1 ms condvar", s_spin_us); }
@@ -1648,7 +2292,7 @@ index a220c1bd..acf002bd 100644
              /* The PPU kicks with inline atomics on the instance line, which never
               * signal the condvar: poll the ready/signal bytes instead of sleeping
               * a timer tick per kick. */
-@@ -2560,8 +2584,8 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -2560,8 +2610,8 @@
      /* SPURS_RCS_NOLOCK=1 (aud104, default off): the store is one byte on the instance line (a single store on hardware); the readyCount
       * mirror is never read. Taking si->lock + the registry lock made the caller (ToD's synth tick) wait for the coordinator's whole
       * dispatch pass / a lane's bookkeeping, 10-115 ms under load. Validate lock-free, store, wake the coordinator. */
@@ -3236,10 +3880,10 @@ index e5b318f4..4093192b 100644
          const long long stuck = now_ms - since;
          if (stuck < wd_ms || now_ms - nat_move_t < wd_ms || (last_rec && now_ms - last_rec < wd_gap)) continue;
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 540d74f3..b6145fd3 100644
+index 540d74f3..77c6074a 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -24,6 +24,9 @@ int64_t ps3_guest_ticks(int64_t host_ticks);   /* sys_timer.c: the decrementer s
+@@ -24,6 +24,9 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <setjmp.h>
@@ -3249,7 +3893,17 @@ index 540d74f3..b6145fd3 100644
  /* Plain setjmp/longjmp save and restore the signal mask on macOS -- a system
   * call each, on every SPURS job. Nothing in the SPU runtime touches the mask. */
  #ifndef _WIN32
-@@ -227,8 +230,18 @@ void spu_dbg_e60(spu_context* ctx)
+@@ -180,6 +183,9 @@
+  * stream is, so the only evidence is the DMA that writes it. NULL until
+  * installed, so a title with no SPU-built FIFO pays nothing. */
+ void (*g_spu_put_hook)(uint32_t ea, uint32_t size) = 0;
++/* cellAudio: every SPU PUT, with its LS address, so the mixer knows which port blocks the game has
++ * FINISHED (ToD/QfB write each block in 1-3 draft passes before the final one). NULL = unused. */
++void (*g_audio_put_hook)(uint32_t ea, uint32_t lsa, uint32_t size) = 0;
+ /* rissa127: called BEFORE an SPU PUT lands (ea, LS source, size); SPU_COLL_RING=2 compares the native log at the ticket's last PUT */
+ void (*g_spu_ring_preput)(uint32_t ea, const uint8_t* src, uint32_t size) = 0;
+ 
+@@ -227,8 +233,18 @@
   * host SPU thread (longjmp to spu_run_with_halt) so the job stops AT the stop,
   * with ctx->status + the outbound mailbox value available for the dispatcher to
   * service. Env YDKJ_STOP_NOHALT restores the old (looping) behavior for A/B. */
@@ -3268,7 +3922,7 @@ index 540d74f3..b6145fd3 100644
      /* A lifted `stop` sets status and RETURNS to its caller -- for a SPURS
       * policy this is stop-and-signal: it returns up into the kernel/policy
       * service loop, which continues (i.e. the SPU "resumes" past the stop). That
-@@ -550,8 +563,20 @@ static int spu_getllar_evwait_inner(spu_context* ctx, uint32_t ea, const uint8_t
+@@ -550,8 +566,20 @@
              long long us = (q1.QuadPart - q0.QuadPart) * 1000000 / f.QuadPart;
              if (ok) { __atomic_add_fetch(&n_ok, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&us_ok, us, __ATOMIC_RELAXED); }
              else    { __atomic_add_fetch(&n_to, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&us_to, us, __ATOMIC_RELAXED); }
@@ -3291,7 +3945,7 @@ index 540d74f3..b6145fd3 100644
          }
      }
      ReleaseSRWLockExclusive((SRWLOCK*)&ctx->ch_wait_lock);
-@@ -1160,6 +1185,7 @@ static __attribute__((noinline)) void spu_r35_fast_init(void)
+@@ -1160,6 +1188,7 @@
  extern int g_ctw_on; static void spu_colltab_check(spu_context* ctx, const char* where); static void ctw_note(spu_context* ctx, uint32_t channel, uint32_t v);
  void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
  {
@@ -3299,7 +3953,7 @@ index 540d74f3..b6145fd3 100644
      R35C(R35_WRCH);
      if (__builtin_expect(g_r35_on, 0)) { if (channel == MFC_Cmd) g_r35c[R35_WRCH_CMD]++; else if (channel == MFC_WrTagMask) g_r35c[R35_WRCH_TAGM]++; else if (channel == MFC_WrTagUpdate) g_r35c[R35_WRCH_TAGU]++; else g_r35c[R35_WRCH_OTH]++; }
      spu_abort_poll(ctx);
-@@ -1494,6 +1520,32 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1494,6 +1523,32 @@
          if (s_spin_raw < 0) { const char* e = getenv("SPU_CHWAIT_SPIN_RAW_US"); s_spin_raw = e ? atoi(e) : 0; if (s_spin_raw < 0) s_spin_raw = 0; }
          const int raw_coll = s_spin_raw > 0 && (ctx->image_id == 110 || ctx->image_id == 111);
          const int spin_us = s_spin_us > 0 ? s_spin_us : (raw_coll ? s_spin_raw : 0);
@@ -3332,7 +3986,7 @@ index 540d74f3..b6145fd3 100644
          if (spin_us > 0) {
              LARGE_INTEGER q0, q, fq; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&fq);
              const long long lim = (long long)spin_us * fq.QuadPart / 1000000;
-@@ -1555,6 +1607,7 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1555,6 +1610,7 @@
   * ===========================================================================*/
  u128 spu_rdch(spu_context* ctx, uint32_t channel)
  {
@@ -3340,7 +3994,7 @@ index 540d74f3..b6145fd3 100644
      R35C(R35_RDCH);
      spu_abort_poll(ctx);
      { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
-@@ -1659,6 +1712,7 @@ int spu_raw_stop_fast(void)
+@@ -1659,6 +1715,7 @@
  
  uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
  {
@@ -3348,7 +4002,7 @@ index 540d74f3..b6145fd3 100644
      if (__builtin_expect(s_abort_any, 0) && spu_raw_stop_fast()) spu_abort_poll(ctx);
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
-@@ -3485,6 +3539,7 @@ static volatile long s_ibv_ok, s_ibv_bad, s_ibv_nopeek;
+@@ -3485,6 +3542,7 @@
  void spu_indirect_branch(spu_context* ctx)
  {
      R35C(R35_IB);
@@ -3356,7 +4010,7 @@ index 540d74f3..b6145fd3 100644
      if (__builtin_expect(s_ib_fast != 1, 0)) {
          SPU_IB_TAIL(spu_ib_cold(ctx));
      }
-@@ -3799,7 +3854,7 @@ void spu_indirect_branch_full(spu_context* ctx)
+@@ -3799,7 +3857,7 @@
                      uint32_t mypr = PMR8(sea + 0xB00 + cur * 0x20 + 0x18 + lane);
                      /* SPURS_PM_STARVE_MS=<n> (default 0 = off): a workload pinned to THIS lane only (priority nonzero on no other lane) and
                       * LOWER than ours is starved while a shared higher-priority job holds the lane (ToD 07/11 Sargasso: wid 11 prio 7 on all
@@ -3365,7 +4019,7 @@ index 540d74f3..b6145fd3 100644
                       * only the anim watchdog moved it, one command per second). After n ms of this run the poll yields to it anyway. */
                      static int s_starve_ms = -1;
                      if (s_starve_ms < 0) { const char* e = getenv("SPURS_PM_STARVE_MS"); s_starve_ms = e ? atoi(e) : 0; if (s_starve_ms < 0) s_starve_ms = 0; }
-@@ -4733,4 +4788,37 @@ void spu_hle_note_get(spu_context* spu, uint32_t ea, uint32_t lsa, uint32_t size
+@@ -4733,4 +4791,37 @@
  
  #ifdef __cplusplus
  }
@@ -3903,4 +4557,44 @@ index cde9e694..8683eadd 100644
 +    if (who == 3 && c == 0x48C300u) {
          g_f38_ea = (uint32_t)a;
          if (!g_f38_thr && _InterlockedExchange(&g_f38_thr, 1) == 0) CreateThread(NULL, 0, tl_f38_sampler, NULL, 0, NULL);
+     }
+diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
+index 418439e3..41702571 100644
+--- a/runtime/spu/spu_dma.h
++++ b/runtime/spu/spu_dma.h
+@@ -765,6 +765,8 @@
+          * find the pushbuffer; NULL for every title that does not. */
+         { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+           if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
++        { extern void (*g_audio_put_hook)(uint32_t ea, uint32_t lsa, uint32_t size);   /* cellAudio: finished port blocks */
++          if (g_audio_put_hook) g_audio_put_hook((uint32_t)ea, lsa, size); }
+         /* Bink sync-area watch (armed by the PPU barrier probe): log SPU PUTs
+          * that touch the per-SPU lane counters. */
+         { extern uint32_t g_barrier_sync_watch;
+@@ -941,6 +943,8 @@
+               if (mfc_coh_reserved(a)) { spu_lockline_lock(); spu_coh_notify_write_except(a, spu); spu_lockline_unlock(); }
+               if (a == a1) break; }
+           if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
++        { extern void (*g_audio_put_hook)(uint32_t ea, uint32_t lsa, uint32_t size);   /* cellAudio: finished port blocks */
++          if (g_audio_put_hook) g_audio_put_hook((uint32_t)ea, lsa, size); }
+         return 0;
+     }
+     if (is_get) {
+@@ -989,6 +993,8 @@
+         }
+         { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+           if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
++        { extern void (*g_audio_put_hook)(uint32_t ea, uint32_t lsa, uint32_t size);   /* cellAudio: finished port blocks */
++          if (g_audio_put_hook) g_audio_put_hook((uint32_t)ea, lsa, size); }
+     } else if (is_put) {
+         extern int  spu_coh_is_reserved(uint32_t);
+         extern void spu_coh_notify_write_except(uint32_t, const void*);
+@@ -1022,6 +1028,8 @@
+         }
+         { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+           if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
++        { extern void (*g_audio_put_hook)(uint32_t ea, uint32_t lsa, uint32_t size);   /* cellAudio: finished port blocks */
++          if (g_audio_put_hook) g_audio_put_hook((uint32_t)ea, lsa, size); }
+     } else {
+         return MFC_FAST_NA;   /* neither GET nor PUT family */
      }
