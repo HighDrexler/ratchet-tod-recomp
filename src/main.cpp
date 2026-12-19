@@ -1311,14 +1311,22 @@ static void set_default_env(const char* name, const char* value)
 #endif
 }
 
+/* 2026-12-19: TOD_FPS is capped at 120. A player on "Unlimited" (1000, then offered by the F1 page) froze twice in Cragmite
+ * on the animation job wait and ran worse after the saved value came back; docs/FRAMERATE.md only checks the game clocks up
+ * to 120. A higher value (an old tod.ini keeps "1000") is lowered to 120 instead of being ignored. */
+static const int kTodFpsMax = 120;
 static void fps_setup_argv(void)
 {
     const char* e = getenv("TOD_FPS");
     if (!e || !*e) return;
     const bool lock = !_strnicmp(e, "lock", 4);
     const double nd = atof(lock ? e + 4 : e);
-    const int n = (int)ceil(nd);   /* a decimal value (59.8): the game gets the next whole number, the host's flip pace the exact one */
-    if (n < 10 || n > 1000) { fprintf(stderr, "[fps] TOD_FPS=%s ignored (want 10..1000 or lock<n>)\n", e); return; }
+    int n = (int)ceil(nd);   /* a decimal value (59.8): the game gets the next whole number, the host's flip pace the exact one */
+    if (n < 10 || n > 1000) { fprintf(stderr, "[fps] TOD_FPS=%s ignored (want 10..%d or lock<n>)\n", e, kTodFpsMax); return; }
+    if (n > kTodFpsMax) {   /* the menus read TOD_FPS: show them the value in use */
+        fprintf(stderr, "[fps] TOD_FPS=%s above the %d cap: %d used\n", e, kTodFpsMax, kTodFpsMax);
+        n = kTodFpsMax; char cv[16]; snprintf(cv, sizeof cv, "%s%d", lock ? "lock" : "", n); _putenv_s("TOD_FPS", cv); e = getenv("TOD_FPS");
+    }
     if (nd != (double)n && nd <= 60.0 && !lock) {
         char hz[32]; snprintf(hz, sizeof hz, "%.4f", nd);
         set_default_env("GCM_FLIP_PACE_HZ", hz);
@@ -1428,7 +1436,8 @@ extern "C" void tod_fps_apply_live(const char* v)
     bool lock = false; double nd = 0.0;
     if (v && *v) { lock = !_strnicmp(v, "lock", 4); nd = atof(lock ? v + 4 : v); }
     int n = nd > 0.0 ? (int)ceil(nd) : 0;
-    if (n && (n < 10 || n > 1000)) { fprintf(stderr, "[fps] live TOD_FPS=%s ignored (want 10..1000 or lock<n>)\n", v); return; }
+    if (n && (n < 10 || n > 1000)) { fprintf(stderr, "[fps] live TOD_FPS=%s ignored (want 10..%d or lock<n>)\n", v, kTodFpsMax); return; }
+    if (n > kTodFpsMax) { fprintf(stderr, "[fps] live TOD_FPS=%s above the %d cap: %d used\n", v, kTodFpsMax, kTodFpsMax); n = kTodFpsMax; nd = n; }
     auto wf = [](uint32_t ea, float f) { uint32_t w; memcpy(&w, &f, 4); vm_write32(ea, w); };
     const double hz = n > 60 ? (double)n : 60.0;
     if (n) {

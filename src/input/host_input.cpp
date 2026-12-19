@@ -471,6 +471,7 @@ extern "C" void tod_ds_poll(int ui_open);   /* tod_dualsense.cpp: DualSense trig
 
 extern "C" void tod_overlay_pad_feed(uint32_t real_buttons);   /* src/ui/tod_overlay.cpp */
 extern "C" int tod_overlay_open(void);
+extern "C" void tod_overlay_pad_file_tick(void);   /* src/ui/tod_overlay.cpp (menufix test hook) */
 extern "C" int cellPad_host_pad0_analog(uint8_t out[6]);        /* cellPad.c: the real pad's sticks and triggers */
 extern "C" void cellPad_set_host_tick(void (*fn)(void));        /* cellPad.c: called at each sweep under PAD_NO_HOST */
 #include "ui/tod_photo.h"                                       /* RACiT photo mode */
@@ -547,6 +548,7 @@ void host_tick_no_host(void)
     if (ds_log < 0) { const char* e = getenv("TOD_DS_LOG"); ds_log = (e && *e && *e != '0') ? 1 : 0; }
     if (ds_log) tod_ds_poll(0); else tod_combat_poll();
     tod_cine_skip_poll(0);   /* TOD_CINE_SKIP_AT tests it hands-off */
+    tod_overlay_pad_file_tick();   /* menufix: TOD_OVERLAY_PAD_FILE drives the page's real-pad feed hands-off */
     if (!tod_photo_enabled()) return;
     tod_photo_tick();
     static const uint8_t an[6] = { 128, 128, 128, 128, 0, 0 };

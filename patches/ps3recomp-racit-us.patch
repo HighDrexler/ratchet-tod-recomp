@@ -1703,19 +1703,26 @@ index 807bb731..f1419f44 100644
   * `get` that never happens and the render thread hangs (metropolis, ~270 s).
   * `next` is the offset just past the releasing method: everything before it
 diff --git a/libs/video/rsx_d3d12_engine.c b/libs/video/rsx_d3d12_engine.c
-index 3e6fb018..e942d1f0 100644
+index 3e6fb018..3ae1ee7b 100644
 --- a/libs/video/rsx_d3d12_engine.c
 +++ b/libs/video/rsx_d3d12_engine.c
-@@ -414,6 +414,8 @@ static void eng_wait_serv(HANDLE h)
+@@ -414,7 +414,15 @@
   * next present (SetFullscreenState and the ResizeBuffers it requires must
   * not run inside the message handler). */
  static int s_fs_restore;
 +static int s_fs_retries;                     /* RACiT 12/11: tries left after exclusive full screen was refused at the start */
 +static unsigned long long s_fs_retry_ms;     /* GetTickCount64 of the next try */
  static volatile LONG s_fs_left;   /* the window thread left exclusive full screen: the submit thread must ResizeBuffers before the next Present (else DXGI_ERROR_INVALID_CALL, black screen) */
++/* menufix (2026-12-18): the focus was lost in exclusive full screen: the SUBMIT thread leaves it (SetFullscreenState FALSE)
++ * with no Present in flight. Done on the window thread before, it deadlocked when a Present was running at that moment:
++ * owner log 12-15 (Stratus City, F1 page just opened): presenter in Present > dxgi > NtUserSetWindowPos waiting for the
++ * window thread, the window thread inside SetFullscreenState waiting for the swap chain Present held: no flip for 31 min.
++ * RSX_FS_LEAVE_ON_WINDOW=1 = the old way. */
++static volatile LONG s_fs_leave_req;
  static ID3D12Device* s_dev;
  static u64 s_pc_adapter_id;   /* vendor/device/revision: the pipeline library is per GPU */
-@@ -776,6 +778,8 @@ static DXGI_FORMAT eng_dxgi(rsx_be_format f)
+ static IDXGIAdapter3* s_adapter3;   /* RSX_VRAM_LOG: the device's video memory use and budget */
+@@ -776,6 +784,8 @@
      case RSX_BE_FMT_BC3:             return DXGI_FORMAT_BC3_UNORM;
      case RSX_BE_FMT_R16:             return DXGI_FORMAT_R16_UNORM;
      case RSX_BE_FMT_R16G16:          return DXGI_FORMAT_R16G16_UNORM;
@@ -1724,7 +1731,7 @@ index 3e6fb018..e942d1f0 100644
      case RSX_BE_FMT_R16G16F:         return DXGI_FORMAT_R16G16_FLOAT;
      case RSX_BE_FMT_R16G16B16A16F:   return DXGI_FORMAT_R16G16B16A16_FLOAT;
      case RSX_BE_FMT_R32F:            return DXGI_FORMAT_R32_FLOAT;
-@@ -788,7 +792,7 @@ static u32 eng_bpp(DXGI_FORMAT f)
+@@ -788,7 +798,7 @@
  {
      switch (f) {
      case DXGI_FORMAT_R8_UNORM: return 1;
@@ -1733,7 +1740,7 @@ index 3e6fb018..e942d1f0 100644
      case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R16G16_UNORM:
      case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R32_FLOAT: return 4;
      case DXGI_FORMAT_R16G16B16A16_FLOAT: return 8;
-@@ -2220,7 +2224,7 @@ static void eng_collect_retired(void)
+@@ -2220,7 +2230,7 @@
   * release of every frame wait ~5.5 ms for the encode of the previous frame, log lane110/p2 "joins forced: obj_release x238 (1321 ms)"): the handle is queued
   * and the real release (retired flag, view removal, retire list) runs at the next join/hand-over/collect, when the encode is done. The retire fence is
   * s_fence_value + (records waiting at the CALL ? 1 : 0), evaluated at processing time = what the immediate path computes right after its join. */
@@ -1742,7 +1749,7 @@ index 3e6fb018..e942d1f0 100644
  #define ENG_REL_PEND_MAX 2048
  static EngRelPend s_rel_pend[ENG_REL_PEND_MAX]; static unsigned long long s_rel_n_defer, s_rel_n_flush;   /* t_rel_hold: a lane coordinator join with lanes possibly in flight: no flush there */
  static volatile u32 s_zown_gen;   /* lane111: moves when every object may have been replaced (shutdown, rescale): the coordinator's ahead-made snapshot objects are dropped */
-@@ -2244,11 +2248,15 @@ static void eng_obj_release_do(u32 handle, u32 rec)
+@@ -2244,11 +2254,15 @@
          s_retired_count++;
      }
  }
@@ -1759,7 +1766,7 @@ index 3e6fb018..e942d1f0 100644
      s_rel_n_flush += n;
  }
  static void eng_obj_release(void* user, u32 handle)
-@@ -2256,7 +2264,7 @@ static void eng_obj_release(void* user, u32 handle)
+@@ -2256,7 +2270,7 @@
      s_lane_swc++;
      (void)user;
      if (s_enc_pending && !t_on_enc && !LB->spec && rel_defer_on() && s_rel_pn < ENG_REL_PEND_MAX) {
@@ -1768,7 +1775,7 @@ index 3e6fb018..e942d1f0 100644
          s_rel_pn++; s_rel_n_defer++;
          return;
      }
-@@ -2853,13 +2861,31 @@ static void eng_collect_retired_buffers(void)
+@@ -2853,13 +2867,31 @@
          s_buf_free[s_buf_free_count++] = i;
      }
  }
@@ -1804,7 +1811,24 @@ index 3e6fb018..e942d1f0 100644
  }
  
  /* ---- window ---------------------------------------------------------------- */
-@@ -3082,6 +3108,46 @@ static ID3D12DescriptorHeap* eng_make_heap(D3D12_DESCRIPTOR_HEAP_TYPE type, u32
+@@ -2881,7 +2913,15 @@
+     case WM_CLOSE:   s_window_closed = 1; DestroyWindow(hwnd); return 0;
+     case WM_ACTIVATEAPP:
+         V2EV("focus", "\"state\":\"%s\"", wp ? "gained" : "lost");
+-        if (wp && s_display == DISP_FULLSCREEN) s_fs_restore = 1;
++        if (wp && s_display == DISP_FULLSCREEN) { s_fs_restore = 1; InterlockedExchange(&s_fs_leave_req, 0); }
++        if (!wp && s_display == DISP_FULLSCREEN && s_swap && !s_headless) {
++            const char* ow = getenv("RSX_FS_LEAVE_ON_WINDOW");
++            if (!(ow && ow[0] == '1')) {   /* menufix: the submit thread leaves full screen and minimizes (see s_fs_leave_req) */
++                InterlockedExchange(&s_fs_leave_req, 1);
++                fprintf(stderr, "[RSX d3d12] focus lost: leaving exclusive full screen before the next present\n");
++                break;
++            }
++        }
+         /* Alt-Tab out of exclusive full screen: the swap chain leaves it HERE, on the window thread (DXGI no longer watches
+          * the window, see MakeWindowAssociation). Before, DXGI's own hook ran inside this message and took the swap-chain lock
+          * that Present (encode thread) held while it waited for this very thread: deadlock, "no flip" for ever. */
+@@ -3082,6 +3122,46 @@
  
  /* ---- device ---------------------------------------------------------------- */
  
@@ -1851,7 +1875,7 @@ index 3e6fb018..e942d1f0 100644
  /* The swap chain over s_hwnd at s_win_w x s_win_h for s_display: flip
   * model, three buffers; tearing allowed whenever the system supports it
   * outside exclusive full screen, so v-sync can be switched off while
-@@ -3107,7 +3173,7 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3107,7 +3187,7 @@
      IDXGISwapChain1* sc1 = NULL;
      DXGI_SWAP_CHAIN_FULLSCREEN_DESC fsd = {0};
      fsd.Windowed = TRUE;
@@ -1860,7 +1884,7 @@ index 3e6fb018..e942d1f0 100644
      if (s_display == DISP_FULLSCREEN) {
          /* Exclusive: the swap chain owns the output. 04/11 menu110: it is made WINDOWED with ALLOW_MODE_SWITCH and put in
           * full screen below with SetFullscreenState, here, on the window thread, while the encode and present threads are
-@@ -3116,6 +3182,8 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3116,6 +3196,8 @@
           * run a1: deadlock, "no flip" for ever). ALLOW_MODE_SWITCH lets the mode differ from the desktop's (RSX_WINDOW). */
          sd.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
          want_fs = 1;
@@ -1869,7 +1893,7 @@ index 3e6fb018..e942d1f0 100644
      }
      hr = CALL(factory, CreateSwapChainForHwnd, (IUnknown*)s_queue, s_hwnd, &sd, &fsd, NULL, &sc1);
      if (FAILED(hr) && s_display == DISP_FULLSCREEN) {
-@@ -3153,7 +3221,25 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3153,7 +3235,25 @@
      if (want_fs) {
          /* The switch itself, on this (window) thread, nothing presenting. A refusal leaves a borderless window. */
          HRESULT fh = CALL(s_swap, SetFullscreenState, TRUE, NULL);
@@ -1895,7 +1919,7 @@ index 3e6fb018..e942d1f0 100644
              for (u32 i = 0; i < 3; i++) RELEASE(s_backbuf[i]);
              fh = CALL(s_swap, ResizeBuffers, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH);
              if (FAILED(fh)) { fprintf(stderr, "[rsx engine/d3d12] ResizeBuffers after full screen failed: 0x%08lX\n", (long)fh); return -1; }
-@@ -3162,6 +3248,12 @@ static int eng_swapchain_create(IDXGIFactory4* factory)
+@@ -3162,6 +3262,12 @@
                  CALL(s_dev, CreateRenderTargetView, s_backbuf[i], NULL, cpu_handle(s_backbuf_rtv_heap, s_rtv_step, i));
              }
              fprintf(stderr, "[RSX d3d12] exclusive full screen entered on the window thread\n");
@@ -1908,7 +1932,7 @@ index 3e6fb018..e942d1f0 100644
          } else {
              fprintf(stderr, "[rsx engine/d3d12] SetFullscreenState(TRUE) refused (0x%08lX); borderless instead\n", (long)fh);
              s_display = DISP_BORDERLESS;
-@@ -4212,6 +4304,7 @@ static int eng_level_hook(char* out, size_t n)
+@@ -4212,6 +4318,7 @@
  /* Writes the library out: at exit, and every 30 s while states are being added
   * (the game is usually ended by killing it, not by a clean exit). */
  static ULONGLONG s_pc_last_store;   /* tick of the last state stored */
@@ -1916,7 +1940,7 @@ index 3e6fb018..e942d1f0 100644
  static void eng_pc_save(int final)   /* 0: at most every 30 s, 1: at exit, 2: idle save (no throttle) */
  {
      if (!s_pc_lib || !s_pc_dirty) { if (final == 3) InterlockedExchange(&s_pc_saving, 0); return; }
-@@ -4248,10 +4341,10 @@ static void eng_pc_save(int final)   /* 0: at most every 30 s, 1: at exit, 2: id
+@@ -4248,10 +4355,10 @@
              int w = fwrite(hd, sizeof hd, 1, f) == 1 && fwrite(ids, sizeof ids, 1, f) == 1 && fwrite(buf, 1, n, f) == n;
              w = (fclose(f) == 0) && w;
              if (w) { remove(lp); rename(tp, lp); } else remove(tp);
@@ -1929,7 +1953,7 @@ index 3e6fb018..e942d1f0 100644
          }
      }
      free(buf);
-@@ -4291,26 +4384,53 @@ static u64 eng_pso_key(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d)
+@@ -4291,26 +4398,53 @@
  
  /* CreateGraphicsPipelineState through the library: a hit costs a load, a miss
   * the driver compile and a store. */
@@ -1988,7 +2012,30 @@ index 3e6fb018..e942d1f0 100644
      }
      return hr;
  }
-@@ -7414,12 +7534,20 @@ static void eng_fullscreen_restore(void)
+@@ -7394,6 +7528,22 @@
+     }
+     fprintf(stderr, "[RSX d3d12] back buffers rebuilt (%s)\n", why);
+ }
++/* menufix: the focus loss's leave, on the submit thread with the encode / present threads joined (no Present in flight, so
++ * DXGI's SetWindowPos inside SetFullscreenState is answered by a window thread that waits on nothing of ours but through
++ * eng_wait_serv). Then the window is minimized asynchronously, as the window thread did before. */
++static void eng_fullscreen_leave_now(void)
++{
++    InterlockedExchange(&s_fs_leave_req, 0);
++    if (!s_swap || s_headless) return;
++    eng_present_join();
++    BOOL fs_now = FALSE;
++    if (SUCCEEDED(CALL(s_swap, GetFullscreenState, &fs_now, NULL)) && fs_now) {
++        CALL(s_swap, SetFullscreenState, FALSE, NULL);
++        InterlockedExchange(&s_fs_left, 1);
++        fprintf(stderr, "[RSX d3d12] focus lost: left exclusive full screen\n");
++    }
++    ShowWindowAsync(s_hwnd, SW_MINIMIZE);
++}
+ /* After the window thread left exclusive full screen on a focus loss (07/11: every Present then failed with INVALID_CALL). */
+ static void eng_fullscreen_left(void)
+ {
+@@ -7414,12 +7564,20 @@
      fence_wait(fence_signal());
      /* the window back to the whole screen first (asynchronous: this is not the window thread, which may be waiting for us) */
      SetWindowPos(s_hwnd, HWND_TOP, 0, 0, (int)s_win_w, (int)s_win_h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
@@ -2012,7 +2059,7 @@ index 3e6fb018..e942d1f0 100644
      eng_backbuf_rebuild("full screen");
  }
  
-@@ -7445,6 +7573,113 @@ static u32 eng_aa_target(u32 w, u32 h)
+@@ -7445,6 +7603,113 @@
      return handle;
  }
  
@@ -2126,16 +2173,18 @@ index 3e6fb018..e942d1f0 100644
  /* ---- RSX_ENCODE_THREAD=1: the frame's command list is recorded on a thread of its own -------------------
   *
   * The walker produces the records of frame N (s_rec) while the encode thread records frame N-1 from the
-@@ -7662,7 +7897,7 @@ static void eng_submit_impl(u32 present_surface, int wait)
+@@ -7661,8 +7926,9 @@
+     if (present_surface) { s_last_present_surface = present_surface; s_last_present_tick = GetTickCount64(); }
      if (!s_walker_tid) s_walker_tid = GetCurrentThreadId();
      if (!s_ready) { ENG_JOIN("not_ready"); eng_rec_reset(); s_rt_mark = ~0u; eng_stage_submitted(0); s_vis_npending = 0; return; }
++    if (s_fs_leave_req && present_surface) { ENG_JOIN("fs_leave"); eng_fullscreen_leave_now(); }
      if (s_fs_left && present_surface) { ENG_JOIN("fs_left"); eng_fullscreen_left(); }
 -    if (s_fs_restore && present_surface) { ENG_JOIN("fs_restore"); eng_fullscreen_restore(); }
 +    if (s_fs_restore && present_surface && (!s_fs_retries || GetTickCount64() >= s_fs_retry_ms)) { ENG_JOIN("fs_restore"); eng_fullscreen_restore(); }
      eng_lanes_flatten();   /* RSX_LANES: the block lists become s_rec */
      if (!s_rec_count && !present_surface) return;
      double pt = pw_on() ? pw_t() : 0.0;
-@@ -7745,6 +7980,30 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
+@@ -7745,6 +8011,30 @@
                      src = ao; shown = aa;
                  }
              }
@@ -2166,7 +2215,7 @@ index 3e6fb018..e942d1f0 100644
              D3D12_RESOURCE_STATES st = before;
              res_transition(dst, &st, D3D12_RESOURCE_STATE_RENDER_TARGET);
              res_transition(src->res, &src->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-@@ -7760,6 +8019,12 @@ static void eng_exec_frame(u32 present_surface, int wait, u32 seq, const EngReco
+@@ -7760,6 +8050,12 @@
              }
              eng_fullscreen_pass_at(s_present_pso && !s_headless ? s_present_pso : s_blit_pso, rtv, s_win_w, s_win_h,
                                     obj_srv(shown), s_headless ? NULL : lvp, s_headless ? NULL : lrect);
@@ -2179,7 +2228,7 @@ index 3e6fb018..e942d1f0 100644
              if (windowed && s_overlay.render)   /* the port's overlay, over the finished frame */
                  s_overlay.render(s_dev, s_queue, s_list, (uint64_t)rtv.ptr, s_win_w, s_win_h, ENG_FRAMES);
              if (windowed) res_transition(dst, &st, D3D12_RESOURCE_STATE_PRESENT);
-@@ -8033,7 +8298,7 @@ static u64 eng_px_bytes(DXGI_FORMAT f)
+@@ -8033,7 +8329,7 @@
      case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R32G32_FLOAT: case ENG_DEPTH_FMT:
      case ENG_DEPTH_RES_FMT: return 8;
      case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
@@ -2188,7 +2237,7 @@ index 3e6fb018..e942d1f0 100644
      default: return 4;
      }
  }
-@@ -8269,6 +8534,32 @@ static void eng_present(void* user, u32 surface)
+@@ -8269,6 +8565,32 @@
            s_stat_tex = s_stat_rt = s_stat_snap = s_stat_snap_reused = s_stat_buf = 0; } }
      if (!eng_owner(surface)) { eng_submit(0, 0); return; }
      eng_submit(surface, 0);
@@ -2221,7 +2270,7 @@ index 3e6fb018..e942d1f0 100644
      /* The frame grab shows what was presented: after FXAA when it is on. */
      eng_dump_frame(rsx_aa_mode() == 1 && s_aa_obj && !s_headless ? s_aa_obj : surface);
      s_pres_n++;
-@@ -8331,7 +8622,7 @@ static void eng_release_device(void)
+@@ -8331,7 +8653,7 @@
      if (s_swap && s_display == DISP_FULLSCREEN) CALL(s_swap, SetFullscreenState, FALSE, NULL);
      RELEASE(s_zero_cb); RELEASE(s_readback); s_readback_cap = 0; RELEASE(s_aux_alloc);
      RELEASE(s_null_tex); RELEASE(s_blit_pso); RELEASE(s_depth_pso); RELEASE(s_depth_pack_pso);

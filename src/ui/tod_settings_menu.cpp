@@ -118,7 +118,7 @@ const HRow kRowTab[] = {
     { "RT_AO_QUALITY",   70, 110, 3, { "0", "1", "2" },                                  { 35, 36, 33 },      1, 0 },
     { "RSX_SSR",         71, 111, 2, { NULL, "1" },                                      { 1, 2 },            0, 0 },
     { "RSX_VSYNC",       72, 112, 2, { "1", "0" },                                       { 2, 1 },            0, 1 },
-    { "TOD_FPS",         73, 113, 5, { NULL, "30", "60", "120", "1000" },                { 14, 15, 16, 17, 18 }, 0, 0 },
+    { "TOD_FPS",         73, 113, 4, { NULL, "30", "60", "120" },                        { 14, 15, 16, 17 }, 0, 0 },   /* 19/12: no Unlimited (cap 120, main.cpp kTodFpsMax) */
     { "TOD_FPS_COUNTER", 74, 114, 3, { "0", "1", "2" },                                  { 1, 19, 20 },       0, 1 },
     /* 17/11 (user): difficulty, 5 steps around medium, applied live (src/stubs/diff_lock.cpp) */
     { "TOD_DIFFICULTY",  95, 135, 5, { "story", "easy", NULL, "hard", "extreme" },        { 52, 53, 54, 55, 56 }, 2, 1 },

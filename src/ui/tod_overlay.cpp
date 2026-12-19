@@ -3,8 +3,10 @@
  * present (rsx_d3d12_set_overlay, ps3recomp libs/video/rsx_d3d12_engine.h), which
  * edits tod.ini and applies what can change while the game runs.
  *
- * Open / close:   F1 on the keyboard, the touchpad / PS / Guide button (RACiT), or SELECT held for 2 s on
- *                 the pad (Esc, Circle, a tap of SELECT or the touchpad close it). F8 (screenshot) is not touched.
+ * Open / close:   F1 on the keyboard, the touchpad / PS / Guide button (RACiT), L3+R3 pressed together (as in
+ *                 A Crack in Time), or SELECT held for 2 s on the pad (Esc, Circle, a tap of SELECT, the touchpad
+ *                 or L3+R3 close it; the footer's Close and Quit game buttons work with the pad too). F8 (screenshot)
+ *                 is not touched.
  * Input:          while it is open the window's keyboard and mouse messages are taken
  *                 here (the engine's window procedure asks us first) and port 0 reads
  *                 as an untouched pad (g_cellPad_input_block, cellPad.c), so nothing
@@ -250,8 +252,8 @@ void init_rows()
     add({ "RSX_VSYNC", "VSync", "Syncs presentation to the monitor. Off allows more fps than the refresh rate (with tearing).",
           { { "1", "On" }, { "0", "Off" } }, 0, true, TAB_VIDEO });
     add({ "TOD_FPS", "FPS limit",
-          "Frames-per-second cap. Above 60 VSync turns itself off and physics uses a smaller step (docs\\FRAMERATE.md). Unlimited = 1000.",
-          { { NULL, "Original" }, { "30", "30" }, { "60", "60" }, { "120", "120" }, { "1000", "Unlimited" } }, 0, true, TAB_VIDEO });
+          "Frames-per-second cap. Above 60 VSync turns itself off and physics uses a smaller step (docs\\FRAMERATE.md). 120 is the highest.",
+          { { NULL, "Original" }, { "30", "30" }, { "60", "60" }, { "120", "120" } }, 0, true, TAB_VIDEO });
     add({ "RSX_AA", "Anti-aliasing", "FXAA softens the image slightly; MSAA is cleaner but costs a lot of memory and GPU.",
           { { NULL, "Off" }, { "fxaa", "FXAA" }, { "msaa2", "MSAA x2" }, { "msaa4", "MSAA x4" }, { "msaa8", "MSAA x8" } },
           0, true, TAB_VIDEO });
@@ -1388,6 +1390,22 @@ void change_value(Row& r, int dir)
     r.other.clear();
 }
 
+/* menufix (2026-12-18, owner: "the Exit button does nothing"): the footer's Close button was mouse only -- Left / Right on
+ * the footer cycled Apply / Discard / Defaults, so a controller never reached it. Now the footer is five selections
+ * (-1 apply, -2 discard, -3 defaults, -4 close, -5 quit game) and "Quit game" works as A Crack in Time's menu row: the
+ * first press arms it ("Press again to quit"), the second closes the game (the window's WM_CLOSE, as the main menu's QUIT). */
+const int kFootN = 5;
+double s_quit_armed_until;          /* now_s() until which a second "Quit game" press closes the game */
+bool quit_armed() { return now_s() < s_quit_armed_until; }
+void quit_game_press()
+{
+    if (!quit_armed()) { s_quit_armed_until = now_s() + 4.0; say("Press Quit game again to close the game."); return; }
+    s_quit_armed_until = 0;
+    fprintf(stderr, "[overlay] Quit game: closing the game\n"); fflush(stderr);
+    HWND w = s_game_hwnd;
+    if (w) PostMessageA(w, WM_CLOSE, 0, 0); else ExitProcess(0);
+}
+
 void do_act(int act)
 {
     if (s_pick_on.load()) { pick_act(act); return; }
@@ -1414,15 +1432,18 @@ void do_act(int act)
         else s_sel = -1;
         break;
     case A_LEFT:
-        if (footer) s_sel = s_sel == -1 ? -3 : s_sel + 1;
+        if (footer) s_sel = s_sel == -1 ? -kFootN : s_sel + 1;
         else if (Row* r = sel_row()) change_value(*r, -1);
         break;
     case A_RIGHT:
-        if (footer) s_sel = s_sel == -3 ? -1 : s_sel - 1;
+        if (footer) s_sel = s_sel <= -kFootN ? -1 : s_sel - 1;
         else if (Row* r = sel_row()) change_value(*r, +1);
         break;
     case A_ACCEPT:
-        if (footer) { if (s_sel == -1) apply_and_save(); else if (s_sel == -2) revert(); else defaults(); }
+        if (footer) {
+            if (s_sel == -1) apply_and_save(); else if (s_sel == -2) revert(); else if (s_sel == -3) defaults();
+            else if (s_sel == -4) set_open(false); else quit_game_press();
+        }
         else if (Row* r = sel_row()) change_value(*r, +1);
         break;
     case A_BACK: case A_CLOSE: set_open(false); break;
@@ -1642,25 +1663,27 @@ void build_page(float W, float H, float k)
     else if (dirty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Unapplied changes");
     else ImGui::TextUnformatted(" ");
 
-    /* footer buttons: selection -1 apply, -2 undo, -3 defaults */
-    struct { const char* t; int sel; } fb[] = { { "Apply and save", -1 }, { "Discard changes", -2 }, { "Defaults", -3 } };
-    for (int i = 0; i < 3; i++) {
+    /* footer buttons: selection -1 apply, -2 undo, -3 defaults, -4 close, -5 quit game (menufix: all five reachable with
+     * Left / Right on the pad and the keys, not only with the mouse) */
+    struct { const char* t; int sel; float w; } fb[] = { { "Apply and save", -1, 190.0f }, { "Discard changes", -2, 190.0f },
+                                                         { "Defaults", -3, 150.0f }, { "Close", -4, 120.0f },
+                                                         { quit_armed() ? "Press again" : "Quit game", -5, 150.0f } };
+    for (int i = 0; i < kFootN; i++) {
         if (i) ImGui::SameLine();
         const bool sel = s_sel == fb[i].sel;
         if (sel) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(242 / 255.0f, 140 / 255.0f, 40 / 255.0f, 0.9f));
                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(20 / 255.0f, 16 / 255.0f, 10 / 255.0f, 1)); }
-        if (ImGui::Button(fb[i].t, ImVec2(210.0f * k, 0))) {
+        if (ImGui::Button(fb[i].t, ImVec2(fb[i].w * k, 0))) {
             s_sel = fb[i].sel;
             do_act(A_ACCEPT);
         }
         if (ImGui::IsItemHovered() && mouse_moved) s_sel = fb[i].sel;
         if (sel) ImGui::PopStyleColor(2);
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Close", ImVec2(110.0f * k, 0))) set_open(false);
+    if (s_sel != -5) s_quit_armed_until = 0;    /* moving off "Quit game" disarms it */
     {   /* RACiT: the hints centred under the panel, as in A Crack in Time's menu */
         const char* h1 = "Up/Down  choose     Left/Right  change     Enter / Cross  select     Square  apply     Triangle  discard";
-        const char* h2 = "Tab / L1 R1  page     Esc / F1 / Circle / touchpad  close";
+        const char* h2 = "Tab / L1 R1  page     Esc / F1 / Circle / touchpad / L3+R3  close";
         const float ww = ImGui::GetWindowWidth();
         ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h1).x) * 0.5f)); ImGui::TextDisabled("%s", h1);
         ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h2).x) * 0.5f)); ImGui::TextDisabled("%s", h2);
@@ -2471,6 +2494,21 @@ extern "C" void tod_overlay_pad_feed(uint32_t real_buttons)
         }
         was = down;
     }
+    {   /* menufix (2026-12-18, owner: "L3+R3 doesn't open the menu"): A Crack in Time's menu also opens and closes on L3 and R3
+         * pressed together (rsx_host_ui.c); ToD only had the touchpad / PS button and SELECT held. On the moment the second of
+         * the two goes down, not while Select is held (Select + R3 = photo mode), not in photo mode or the slot picker, and
+         * not again within 400 ms. */
+        const uint32_t kL3R3 = 0x0002u | 0x0004u;   /* CELL_PAD_CTRL_L3 | CELL_PAD_CTRL_R3 */
+        static bool was_combo = false; static ULONGLONG last_combo = 0;
+        const bool combo = (real_buttons & kL3R3) == kL3R3 && !(real_buttons & CELL_PAD_CTRL_SELECT);
+        if (combo && !was_combo && !s_pick_on.load() && !tod_photo_active() && GetTickCount64() - last_combo > 400) {
+            last_combo = GetTickCount64();
+            const bool open = !s_open.load();
+            fprintf(stderr, "[overlay] L3+R3: %s\n", open ? "open" : "close");
+            set_open(open);   /* L3 / R3 do nothing on the page itself (pad_actions), so no release wait is needed */
+        }
+        was_combo = combo;
+    }
     static ULONGLONG since;
     static bool fired;
     if (s_pick_hold && !s_pick_on.load()) {      /* the picker just closed: the game stays blind until the buttons are up */
@@ -2490,6 +2528,28 @@ extern "C" void tod_overlay_pad_feed(uint32_t real_buttons)
         fprintf(stderr, "[overlay] SELECT held 2 s\n");
         set_open(true);
     }
+}
+
+/* menufix test hook: TOD_OVERLAY_PAD_FILE=<path> (off unless set). Called every pad sweep under PAD_NO_HOST (host_input.cpp
+ * host_tick_no_host), where the real-pad feed above never runs. A mask in the file (CELL_PAD_CTRL_* as PAD_FILE: L3 0x0002,
+ * R3 0x0004, LEFT 0x0080, RIGHT 0x0020, CROSS 0x4000) is held as the real pad's buttons for 300 ms, then the file is emptied,
+ * so a run can press L3+R3 or walk the page's footer the way a controller does. */
+extern "C" void tod_overlay_pad_file_tick(void)
+{
+    static int on = -1; static char path[512]; static uint32_t mask; static ULONGLONG until, next_chk;
+    if (on < 0) { const char* e = getenv("TOD_OVERLAY_PAD_FILE"); on = (e && *e) ? 1 : 0; if (on) snprintf(path, sizeof path, "%s", e); }
+    if (!on) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now >= until && now >= next_chk) {
+        next_chk = now + 30; mask = 0;
+        if (FILE* f = fopen(path, "rb")) {
+            char b[64] = {}; const bool got = fgets(b, sizeof b, f) != NULL; fclose(f);
+            const uint32_t m = got ? (uint32_t)strtoul(b, NULL, 0) : 0;
+            if (m) { mask = m; until = now + 300; fprintf(stderr, "[overlay] pad file: hold 0x%04X\n", m);
+                     if (FILE* w = fopen(path, "wb")) fclose(w); }
+        }
+    }
+    tod_overlay_pad_feed(now < until ? mask : 0);
 }
 
 /* quit125: QUIT GAME picked in the pause menu (src/ui/tod_settings_menu.cpp, bridge op 9, on the guest thread that runs the Lua
