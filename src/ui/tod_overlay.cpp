@@ -134,7 +134,28 @@ void tod_input_reload(void);                   /* host_input.cpp: re-read the KE
 #define CELL_PAD_CTRL_SQUARE   0x8000
 #endif
 
+extern "C" int cellPad_host_kind(uint32_t port);   /* cellPad.c: CELL_PAD_HOST_* of port 0's pad; 0 = the keyboard was last */
 namespace {
+
+/* RACiT 12/20 (owner: prompts for every controller, as in A Crack in Time): the F1 page's hints name the buttons of the
+ * pad in use -- Xbox A/B/X/Y, LB/RB, View, Guide; Switch by position (Cross = B), L/R, -, Home; PlayStation as before.
+ * With the keyboard last (kind 0) the hints name keys only. */
+enum PadName { PN_CROSS, PN_CIRCLE, PN_SQUARE, PN_TRIANGLE, PN_SHOULDERS, PN_STICKS, PN_MENU, PN_N };
+int pad_family()   /* 0 keyboard, 1 PlayStation, 2 Xbox, 3 Switch */
+{
+    const int k = cellPad_host_kind(0);
+    return k == 0 ? 0 : k == 1 ? 2 : k == 5 ? 3 : 1;
+}
+const char* pad_btn(int f, int which)
+{
+    static const char* const k[4][PN_N] = {
+        { "", "", "", "", "", "", "" },
+        { "Cross", "Circle", "Square", "Triangle", "L1 R1", "L3+R3", "touchpad" },
+        { "A", "B", "X", "Y", "LB RB", "LS+RS", "Guide" },
+        { "B", "A", "Y", "X", "L R", "LS+RS", "Home" },
+    };
+    return k[f < 0 || f > 3 ? 1 : f][which];
+}
 
 /* ---- the settings ---------------------------------------------------------- */
 
@@ -307,7 +328,7 @@ void init_rows()
           { { NULL, "Off" }, { "1", "On" } }, 0, false, TAB_SYSTEM });
     if (tod_photo_enabled()) {   /* RACiT photo mode (the launcher's Photo mode mod) */
         Row r{ NULL, "Photo mode", "A free camera, lens, filters and frames; the picture is saved as a PNG in the photos folder. "
-               "Also F2, or Select + R3 on a controller. Leave it with Esc or Circle.",
+               "Also F2, or Select + R3 on a controller (View + RS on Xbox, - and the right stick on Switch). Leave it with Esc or Circle (B on Xbox, A on Switch).",
                { { "1", "Open" } }, 0, true, TAB_SYSTEM };
         r.cheat = 6;      /* an action button, like "Saves folder" */
         r.running = r.saved = r.pending = 0;
@@ -1682,8 +1703,17 @@ void build_page(float W, float H, float k)
     }
     if (s_sel != -5) s_quit_armed_until = 0;    /* moving off "Quit game" disarms it */
     {   /* RACiT: the hints centred under the panel, as in A Crack in Time's menu */
-        const char* h1 = "Up/Down  choose     Left/Right  change     Enter / Cross  select     Square  apply     Triangle  discard";
-        const char* h2 = "Tab / L1 R1  page     Esc / F1 / Circle / touchpad / L3+R3  close";
+        const int f = pad_family();
+        char h1[200], h2[200];
+        if (f) {
+            snprintf(h1, sizeof h1, "Up/Down  choose     Left/Right  change     Enter / %s  select     %s  apply     %s  discard",
+                     pad_btn(f, PN_CROSS), pad_btn(f, PN_SQUARE), pad_btn(f, PN_TRIANGLE));
+            snprintf(h2, sizeof h2, "Tab / %s  page     Esc / F1 / %s / %s / %s  close",
+                     pad_btn(f, PN_SHOULDERS), pad_btn(f, PN_CIRCLE), pad_btn(f, PN_MENU), pad_btn(f, PN_STICKS));
+        } else {
+            snprintf(h1, sizeof h1, "Up/Down  choose     Left/Right  change     Enter  select     click  apply");
+            snprintf(h2, sizeof h2, "Tab  page     Esc / F1  close");
+        }
         const float ww = ImGui::GetWindowWidth();
         ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h1).x) * 0.5f)); ImGui::TextDisabled("%s", h1);
         ImGui::SetCursorPosX(std::max(0.0f, (ww - ImGui::CalcTextSize(h2).x) * 0.5f)); ImGui::TextDisabled("%s", h2);
@@ -2341,7 +2371,9 @@ void build_picker(float W, float H, float k)
     s_pick_scroll = false;
     ImGui::EndChild();
     ImGui::Separator();
-    ImGui::TextDisabled("Up/Down: choose     Cross / Enter / click: confirm     Circle / Esc: cancel");
+    {   const int f = pad_family();
+        if (f) ImGui::TextDisabled("Up/Down: choose     %s / Enter / click: confirm     %s / Esc: cancel", pad_btn(f, PN_CROSS), pad_btn(f, PN_CIRCLE));
+        else ImGui::TextDisabled("Up/Down: choose     Enter / click: confirm     Esc: cancel"); }
     ImGui::End();
 }
 

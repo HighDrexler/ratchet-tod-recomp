@@ -32,6 +32,7 @@ namespace {
 
 std::string s_out;                    /* where the logo goes; empty = off */
 std::atomic<int> s_state{0};          /* 0 = waiting for the movie, 1 = sampling, 2 = done */
+std::atomic<int> s_have{0};           /* samples with the logo in them so far (tod_logo_holds_skip) */
 ULONGLONG s_next;                     /* next sample tick */
 std::vector<unsigned char> s_best;    /* the brightest logo frame so far, RGBA */
 int s_bw, s_bh, s_nsamp;
@@ -246,6 +247,7 @@ void got(const unsigned char* px, int w, int h, int stride)
     for (const Sample& s : s_samples) if (s.mean > top) top = s.mean;
     s_mw = mw; s_mh = mh;
     s_samples.push_back({ std::move(m), mean });
+    s_have.store((int)s_samples.size(), std::memory_order_relaxed);
     if (mean > top) {   /* the brightest frame gives the colours */
         s_bw = w; s_bh = h;
         s_best.resize((size_t)w * h * 4);
@@ -254,6 +256,21 @@ void got(const unsigned char* px, int w, int h, int stride)
 }
 
 }  // namespace
+
+/* RACiT 12/20 (owner: "the launcher still does not show the ToD logo"): the logo was only cut when the movie played
+ * through. A player who presses START at the publisher logos skipped it before the title showed ("[logo] no frame with
+ * the logo found (3 sampled)"), and as no logo was saved the logos played again on the next start, to be skipped again:
+ * no launcher logo, ever. So on the start that cuts the logo, a skip asked for during the logo movie waits
+ * (host_input.cpp fmv_skip_poll) until kHoldSamples samples have the logo -- about 1.5 s of it on screen -- or the
+ * movie has run kHoldMaxMs; then it skips. Every later start skips the logos as before (-no_legal). */
+extern "C" int tod_logo_holds_skip(void)
+{
+    const int kHoldSamples = 10, kHoldMaxMs = 9000;
+    if (s_out.empty() || s_state.load(std::memory_order_relaxed) == 2) return 0;
+    const int ms = fmv_logo_ms();
+    if (ms < 0 || ms > kHoldMaxMs) return 0;
+    return s_have.load(std::memory_order_relaxed) < kHoldSamples;
+}
 
 /* Where the logo goes ("" = off, or not started by the launcher: nowhere to put it). */
 static std::string logo_path(bool make_dir)

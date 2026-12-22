@@ -204,7 +204,32 @@ void relabel_cap(std::vector<uint8_t>& m, float x0, float y0, float x1, float y1
         }
 }
 
-/* The bindings the keyboard atlas shows ("" = all defaults, or TOD_PROMPTS_KEYS=0). */
+/* RACiT 12/20: the keys drawn into src/res/prompts/keyboard.png (the layout before 12/20: Z X A S, Q W 1 2, Enter, Tab).
+ * The defaults are now A Crack in Time's (key_bindings.cpp), so a cap is redrawn wherever the key shown differs from
+ * the picture's, not from the default. */
+int baked_vk(int a)
+{
+    switch (a) {
+    case kb::CROSS: return 'Z'; case kb::CIRCLE: return 'X'; case kb::SQUARE: return 'A'; case kb::TRIANGLE: return 'S';
+    case kb::L1: return 'Q'; case kb::R1: return 'W'; case kb::L2: return '1'; case kb::R2: return '2';
+    case kb::START: return VK_RETURN; case kb::SELECT: return VK_TAB;
+    default: return 0;
+    }
+}
+/* The key a prompt names: with the mouse camera on, a mouse button bound to the action wins (R1 = LMB, L1 = RMB, as
+ * the player fires and aims with the mouse); else the action's key. */
+int shown_vk(int a)
+{
+    const char* e = getenv("TOD_MOUSE");
+    const bool mouse = (e && *e) ? atoi(e) != 0 : kb::kMouseDefaultOn;
+    if (mouse) {
+        static const int kMvk[3] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON };
+        for (int m = kb::M_LEFT; m <= kb::M_MIDDLE; m++) if (kb::mouse_get(m) == a) return kMvk[m];
+    }
+    return kb::get(a);
+}
+
+/* The bindings the keyboard atlas shows ("" = the picture as drawn, or TOD_PROMPTS_KEYS=0). */
 std::string keys_signature()
 {
     const char* e = getenv("TOD_PROMPTS_KEYS");
@@ -212,8 +237,8 @@ std::string keys_signature()
     std::string sig;
     static const int A[] = { kb::CROSS, kb::CIRCLE, kb::SQUARE, kb::TRIANGLE, kb::L1, kb::R1, kb::L2, kb::R2, kb::START, kb::SELECT };
     for (int a : A) {
-        const int vk = kb::get(a);
-        if (vk && vk != kb::default_vk(a)) { sig += std::to_string(a) + ":" + std::to_string(vk) + ";"; }
+        const int vk = shown_vk(a);
+        if (vk && vk != baked_vk(a)) { sig += std::to_string(a) + ":" + std::to_string(vk) + ";"; }
     }
     return sig;
 }
@@ -254,8 +279,8 @@ void apply_keys(std::vector<uint8_t>& m, const std::string& sig)
         { kb::START, 0xE006, 2 }, { kb::SELECT, 0xE005, 2 } };
     if (sig.empty()) return;
     for (const auto& c : C) {
-        const int vk = kb::get(c.action);
-        if (!vk || vk == kb::default_vk(c.action)) continue;
+        const int vk = shown_vk(c.action);
+        if (!vk || vk == baked_vk(c.action)) continue;
         float x0 = 0, y0 = 0, x1 = 0, y1 = 0, size = 0;
         cap_rect(c.cp, c.kind, &x0, &y0, &x1, &y1, &size);
         relabel_cap(m, x0, y0, x1, y1, size, cap_label(vk));
@@ -445,6 +470,90 @@ const std::vector<uint8_t>* hud_texels(int set, int k, uint32_t scale)
     if (!said[set][k]++) fprintf(stderr, "[prompts] HUD sprite %s drawn as %s (%ux%u)\n", S.what, kSet[set].name, tw, th);
     return &out;
 }
+/* RACiT 12/20 (owner: "needs to cover all prompts for buttons in both games"): the HUD's five DualShock 3 pictures -- the
+ * four SIXAXIS tilt pictures (hud.tp records 99..102 here, 97..100 in Quest for Booty; 128x128 DXT5 with mips) and the
+ * pad silhouette (175 / 172, 64x64) -- drawn again for the PS4, PS5, Xbox and Switch sets by tools/pad_pictures.py
+ * (src/res/prompts/pads_<set>.png: four 512x512 cells, then the 256x256 silhouette at x 2048). The PS3 and keyboard
+ * sets keep the game's. Both games have the same pictures, byte for byte. */
+struct PadPic { uint64_t hash; uint32_t w, h, sx, size; const char* what; };
+const PadPic kPadPic[] = {
+    { 0x0E8DEBBECC0B2F37ull, 128, 128,    0, 512, "roll forward" },
+    { 0x28E925F810E9407Cull, 128, 128,  512, 512, "tilt left" },
+    { 0xD680EB63F8FADF8Full, 128, 128, 1024, 512, "tilt right" },
+    { 0xECCB0490B79D50E2ull, 128, 128, 1536, 512, "roll back" },
+    { 0x50A8AC1CB748ECECull,  64,  64, 2048, 256, "pad" },
+};
+const int kPadPicN = (int)(sizeof kPadPic / sizeof kPadPic[0]);
+std::vector<uint8_t> s_padsheet[kSets];        /* the decoded pads_<set>.png (RGBA); under s_mu */
+uint32_t s_padsheet_w[kSets];
+bool s_padsheet_bad[kSets];
+std::vector<uint8_t> s_padpic[kSets][kPadPicN][3];   /* guest A8R8G8B8 at 1x/2x/4x; under s_mu, never freed */
+const unsigned char* pads_png(int set, size_t* n)
+{
+    switch (set) {
+    case kPs4: *n = sizeof kPadsPng_ps4; return kPadsPng_ps4;
+    case kPs5: *n = sizeof kPadsPng_ps5; return kPadsPng_ps5;
+    case kXbox: *n = sizeof kPadsPng_xbox; return kPadsPng_xbox;
+    case kSwitch: *n = sizeof kPadsPng_switch; return kPadsPng_switch;
+    default: *n = 0; return nullptr;
+    }
+}
+int pad_standin(int set, uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* bytes, uint32_t span, rsx_texture_standin* out)
+{
+    if ((fmt & 0x9Fu) != 0x88u || !((w == 128 && h == 128) || (w == 64 && h == 64))) return 0;
+    const uint32_t mip0 = w * h;   /* DXT5: a byte a texel */
+    if (span < mip0) return 0;
+    const uint64_t hsh = fnv1a64(bytes, mip0);
+    int k = -1;
+    for (int i = 0; i < kPadPicN; i++) if (kPadPic[i].hash == hsh && kPadPic[i].w == w) k = i;
+    if (k < 0) return 0;
+    size_t pn = 0;
+    const unsigned char* png = pads_png(set, &pn);
+    if (!png) return 0;   /* the PS3 and keyboard sets: the game's own picture */
+    const uint32_t scale = (uint32_t)s_scale.load(std::memory_order_relaxed);
+    const int slot = scale >= 4 ? 2 : scale >= 2 ? 1 : 0;
+    const uint32_t s1 = 1u << slot;
+    std::lock_guard<std::mutex> lk(s_mu);
+    if (s_padsheet_bad[set]) return 0;
+    if (s_padsheet[set].empty()) {
+        uint32_t pw = 0, ph = 0;
+        if (!png_rgba(png, pn, s_padsheet[set], pw, ph) || pw < 2304 || ph < 512) {
+            s_padsheet_bad[set] = true; s_padsheet[set].clear();
+            fprintf(stderr, "[prompts] the %s pad pictures do not decode\n", kSet[set].name);
+            return 0;
+        }
+        s_padsheet_w[set] = pw;
+    }
+    std::vector<uint8_t>& t = s_padpic[set][k][slot];
+    const PadPic& P = kPadPic[k];
+    const uint32_t tw = P.w * s1, th = P.h * s1, box = P.size / tw;   /* master texels per target texel (4, 2 or 1) */
+    if (t.empty()) {
+        const std::vector<uint8_t>& M = s_padsheet[set];
+        const uint32_t mw = s_padsheet_w[set];
+        t.assign((size_t)tw * th * 4, 0);
+        for (uint32_t y = 0; y < th; y++)
+            for (uint32_t x = 0; x < tw; x++) {
+                float a = 0, r = 0, g = 0, b = 0;
+                for (uint32_t j = 0; j < box; j++)
+                    for (uint32_t i = 0; i < box; i++) {
+                        const uint8_t* q = &M[((size_t)(y * box + j) * mw + P.sx + x * box + i) * 4];
+                        a += q[3]; r += q[0] * (float)q[3]; g += q[1] * (float)q[3]; b += q[2] * (float)q[3];
+                    }
+                uint8_t* d = &t[((size_t)y * tw + x) * 4];
+                d[0] = (uint8_t)(a / (box * box) + 0.5f);
+                if (a > 0) { d[1] = (uint8_t)(r / a + 0.5f); d[2] = (uint8_t)(g / a + 0.5f); d[3] = (uint8_t)(b / a + 0.5f); }
+            }
+        fprintf(stderr, "[prompts] HUD picture %s drawn as %s (%ux%u)\n", P.what, kSet[set].name, tw, th);
+    }
+    out->bytes = t.data();
+    out->fmt = 0x85u | 0x20u;   /* CELL_GCM_TEXTURE_A8R8G8B8, linear rows */
+    out->w = tw;
+    out->h = th;
+    out->levels = 1;
+    out->pitch = tw * 4;
+    return 1;
+}
+
 int hud_standin(int set, uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* bytes, uint32_t span, rsx_texture_standin* out)
 {
     if ((fmt & 0x9Fu) != 0x88u || !((w == 48 && h == 44) || (w == 64 && h == 64))) return 0;
@@ -475,6 +584,7 @@ int standin(void*, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const 
     const int set = s_set.load(std::memory_order_relaxed);
     if (set == kOriginal) return 0;
     if (hud_standin(set, fmt, w, h, bytes, span, out)) return 1;
+    if (pad_standin(set, fmt, w, h, bytes, span, out)) return 1;
     if (w != kAtlasW || h != kAtlasH || span < kMip0Bytes || (fmt & 0x9Fu) != 0x88u) return 0;
     if (fnv1a64(bytes, kMip0Bytes) != kAtlasHash) return 0;
     const uint32_t scale = (uint32_t)s_scale.load(std::memory_order_relaxed);

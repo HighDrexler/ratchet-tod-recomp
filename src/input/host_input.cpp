@@ -8,7 +8,7 @@
  *     keyboard: "<seconds>:<button>[+<button>...],..." from the first call,
  *     each held 250 ms ("t0-t1:btn" = held from t0 to t1). Buttons: cross circle square triangle start select
  *     up down left right l1 r1 l2 r2, and rleft rright rup rdown (right stick, camera). Example: TOD_INPUT_SCRIPT=30:start,35:cross
- *   - TOD_MOUSE=1 (default off): the mouse as camera (right stick) and buttons, see "mouse look" below.
+ *   - TOD_MOUSE=1 (default on since 12/20, as in A Crack in Time): the mouse as camera (right stick) and buttons, see "mouse look" below.
  *   - the keys and mouse buttons are rebindable (KEY_* / TOD_MOUSE_* in tod.ini, the F1 page's Controls tab):
  *     src/input/key_bindings.cpp.
  */
@@ -133,6 +133,7 @@ void f8_trace_poll()
 extern "C" int fmv_skip_active(void);
 extern "C" void fmv_skip_request(void);
 extern "C" void fmv_skip_diag_poll(void);
+extern "C" int tod_logo_holds_skip(void);   /* ui/tod_logo.cpp: the launcher logo is being cut from this movie */
 
 /* Skip of Bink movies (sys_fs.c fmv_skip_*): START held 2 s on the pad (XInput pad 0, or the
  * keyboard key mapped to Start = Enter, or TOD_INPUT_SCRIPT), fallback Esc / Space held 2 s.
@@ -148,8 +149,16 @@ void fmv_skip_poll(int focused, uint16_t kbd_script_buttons)
     static int fired = 0;
     static int armed = 0;   /* RACiT 12/11: START has been up since the movie began (a press from before it must not skip it) */
     static int press = -1;  /* TOD_FMV_SKIP_HOLD=1: build 4's 2 s hold instead of one press */
+    static int pending = 0; /* RACiT 12/20: a skip asked for while the launcher logo is cut; done once it is */
     if (press < 0) { const char* e = getenv("TOD_FMV_SKIP_HOLD"); press = (e && *e == '1') ? 0 : 1; }
-    if (!fmv_skip_active()) { since = 0; fired = 0; armed = 0; return; }
+    if (!fmv_skip_active()) { since = 0; fired = 0; armed = 0; pending = 0; return; }
+    if (pending) {
+        if (tod_logo_holds_skip()) return;
+        pending = 0;
+        fprintf(stderr, "[fmv-skip] launcher logo taken -> skip\n");
+        fmv_skip_request();
+        return;
+    }
     int down = (kbd_script_buttons & CELL_PAD_CTRL_START) != 0;
     if (cellPad_host_pad0_buttons() & CELL_PAD_CTRL_START) down = 1;   /* the real pad (DualSense/SDL too) */
 #ifdef _WIN32
@@ -170,15 +179,19 @@ void fmv_skip_poll(int focused, uint16_t kbd_script_buttons)
 #endif
     if (!down) { since = 0; fired = 0; armed = 1; return; }
     if (press) {   /* RACiT 12/11 (owner): one START press skips, as in A Crack in Time */
-        if (armed && !fired) { fired = 1; fprintf(stderr, "[fmv-skip] START pressed -> skip\n"); fmv_skip_request(); }
+        if (armed && !fired) {
+            fired = 1;
+            if (tod_logo_holds_skip()) { pending = 1; fprintf(stderr, "[fmv-skip] START pressed: waits until the launcher logo is taken\n"); }
+            else { fprintf(stderr, "[fmv-skip] START pressed -> skip\n"); fmv_skip_request(); }
+        }
         return;
     }
     const ULONGLONG now = now_ms();
     if (!since) since = now;
     if (!fired && now - since >= 2000) {
         fired = 1;
-        fprintf(stderr, "[fmv-skip] START/Esc/Space held 2 s -> skip\n");
-        fmv_skip_request();
+        if (tod_logo_holds_skip()) { pending = 1; fprintf(stderr, "[fmv-skip] START held 2 s: waits until the launcher logo is taken\n"); }
+        else { fprintf(stderr, "[fmv-skip] START/Esc/Space held 2 s -> skip\n"); fmv_skip_request(); }
     }
 }
 

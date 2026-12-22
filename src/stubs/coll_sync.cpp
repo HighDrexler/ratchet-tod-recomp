@@ -131,8 +131,10 @@ void func_004A34E0(ppu_context* ctx)
     wd_start();
     { const uint32_t t = (uint32_t)ctx->gpr[2]; g_wd_greal.store(vm_read32(vm_read32(t + 0x6C80) + 0x100010u)); g_wd_rec.store(vm_read32(t + 0x6CA4)); }
     /* RACiT ToD 12/11: on the lifted engine a type-2 ticket read a garbage count in the double-mode check (main thread looped for minutes
-     * in img 110 func_6468): types 0..1 only unless SPU_COLL_SYNC_MAXTYPE=2 */
-    static const uint32_t maxty = [] { const char* e = getenv("SPU_COLL_SYNC_MAXTYPE"); return e && *e ? (uint32_t)atoi(e) : 1u; }();
+     * in img 110 func_6468): types 0..1 only unless SPU_COLL_SYNC_MAXTYPE=2.
+     * 2026-12-18: that loop was the missing restart target (spu_run_until, spu_coll_l2_lifted.inc); offline replay of a type-2 ticket:
+     * 54 s -> 0.6 ms, same output bit for bit. Default 2 now; SPU_COLL_SYNC_MAXTYPE=1 = the old limit. */
+    static const uint32_t maxty = [] { const char* e = getenv("SPU_COLL_SYNC_MAXTYPE"); return e && *e ? (uint32_t)atoi(e) : 2u; }();
     if ((uint32_t)ctx->gpr[4] > maxty) {
         { static int n; if (n < 8) { n++; const uint32_t t = (uint32_t)ctx->gpr[2]; const uint32_t g = vm_read32(vm_read32(t + 0x6C80) + 0x100010u);
             fprintf(stderr, "[coll-sync] refused type %u: flags@%08X=%08X\n", (unsigned)ctx->gpr[4], g, vm_read32(g)); fflush(stderr); } }

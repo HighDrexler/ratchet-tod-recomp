@@ -89,7 +89,34 @@ void sample_once(double dt, double& last_cpu_s, double& last_gpu_ms, int ncpu)
     /* per-thread CPU */
     struct Row { std::string nm; double pct; DWORD tid; };
     std::vector<Row> rows; std::vector<Th> now;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    /* 2026-12-18: our own threads only, through NtGetNextThread (~0.15 ms for ~90 threads). The old toolhelp snapshot walked every
+     * thread on the PC (6000+ here: ~29 ms of CPU each second) and on a 3-core PC that one sample a second came with most of
+     * the 50+ ms frames (TOD_LOG_V2=0: 141-267 -> 68-77 such frames per run). The snapshot stays as the fallback. */
+    typedef LONG(NTAPI * NGNT)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+    static NGNT ngnt = (NGNT)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtGetNextThread");
+    auto take = [&](HANDLE h, DWORD tid) {
+        FILETIME a, b, kk, uu;
+        if (GetThreadTimes(h, &a, &b, &kk, &uu)) {
+            const unsigned long long t = (((unsigned long long)kk.dwHighDateTime << 32) | kk.dwLowDateTime) +
+                                         (((unsigned long long)uu.dwHighDateTime << 32) | uu.dwLowDateTime);
+            now.push_back({ tid, t });
+            for (const Th& p : s_prev) if (p.tid == tid) {
+                const double pct = 100.0 * (double)(t - p.t100ns) * 1e-7 / dt;
+                if (pct >= 2.0) rows.push_back({ thread_name(h, tid), pct, tid });
+                break;
+            }
+        }
+    };
+    HANDLE snap = INVALID_HANDLE_VALUE;
+    if (ngnt) {
+        HANDLE h = nullptr, nx = nullptr;
+        while (ngnt(GetCurrentProcess(), h, THREAD_QUERY_INFORMATION, 0, 0, &nx) == 0) {   /* full query right: start address of unnamed threads */
+            if (h) CloseHandle(h);
+            h = nx;
+            take(h, GetThreadId(h));
+        }
+        if (h) CloseHandle(h);
+    } else snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         THREADENTRY32 te{}; te.dwSize = sizeof te;
         const DWORD pid = GetCurrentProcessId();
@@ -97,17 +124,7 @@ void sample_once(double dt, double& last_cpu_s, double& last_gpu_ms, int ncpu)
             if (te.th32OwnerProcessID != pid) continue;
             HANDLE h = OpenThread(THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);   /* uni127: full query right, for the start address of unnamed threads */
             if (!h) continue;
-            FILETIME a, b, kk, uu;
-            if (GetThreadTimes(h, &a, &b, &kk, &uu)) {
-                const unsigned long long t = (((unsigned long long)kk.dwHighDateTime << 32) | kk.dwLowDateTime) +
-                                             (((unsigned long long)uu.dwHighDateTime << 32) | uu.dwLowDateTime);
-                now.push_back({ te.th32ThreadID, t });
-                for (const Th& p : s_prev) if (p.tid == te.th32ThreadID) {
-                    const double pct = 100.0 * (double)(t - p.t100ns) * 1e-7 / dt;
-                    if (pct >= 2.0) rows.push_back({ thread_name(h, te.th32ThreadID), pct, te.th32ThreadID });
-                    break;
-                }
-            }
+            take(h, te.th32ThreadID);
             CloseHandle(h);
         }
         CloseHandle(snap);

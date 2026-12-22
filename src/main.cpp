@@ -1089,6 +1089,71 @@ void stall_chain_hook(unsigned tid, const uint64_t* gpr, uint64_t lr, uint64_t c
         for (int k = 1; k <= 4; k++) { char t[40]; snprintf(t, sizeof t, "descriptor -%d", k); stall_words(t, fl - 0x10u - 32u * k, 8); }
     }
 }
+/* TOD_STALL_CPU=1 (2026-12-18): who used the CPU during a stall. Every host thread's handle is kept (list refreshed every 5 s
+ * while nothing stalls); every 10 ms the probe stores each thread's QueryThreadCycleTime in a ring; when a reported stall ends,
+ * the cycles each thread used from the last presented frame to now are printed (top 14, as ms of one core at the measured
+ * TSC rate) with the sum against cores x wall time: whether the cores were full, and with what. */
+struct cpu_thr { DWORD tid; HANDLE h; char name[48]; };
+cpu_thr s_ct[256]; int s_nct = 0; ULONGLONG s_ct_tick = 0;
+enum { CPU_RING = 64 };
+struct cpu_snap { double t; ULONG64 cyc[256]; };
+cpu_snap s_cr[CPU_RING]; int s_cr_n = 0; double s_cr_last = 0.0;
+void stall_cpu_refresh(void)
+{
+    for (int i = 0; i < s_nct; i++) CloseHandle(s_ct[i].h);
+    s_nct = 0; s_cr_n = 0;   /* a new list: the old snapshots no longer line up */
+    typedef HRESULT (WINAPI *pfnGTDc)(HANDLE, PWSTR*);
+    static pfnGTDc gtdc = (pfnGTDc)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "GetThreadDescription");
+    const DWORD pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te; te.dwSize = sizeof te;
+    for (BOOL ok = Thread32First(snap, &te); ok && s_nct < 256; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid) continue;
+        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+        if (!h) continue;
+        s_ct[s_nct].tid = te.th32ThreadID; s_ct[s_nct].h = h; s_ct[s_nct].name[0] = 0;
+        PWSTR w = NULL;
+        if (gtdc && SUCCEEDED(gtdc(h, &w)) && w) { snprintf(s_ct[s_nct].name, sizeof s_ct[s_nct].name, "%.40ls", w); LocalFree(w); }
+        s_nct++;
+    }
+    CloseHandle(snap);
+    s_ct_tick = GetTickCount64();
+}
+void stall_cpu_take(cpu_snap& s, double t)
+{
+    s.t = t;
+    for (int i = 0; i < s_nct; i++) { ULONG64 c = 0; QueryThreadCycleTime(s_ct[i].h, &c); s.cyc[i] = c; }
+}
+void stall_cpu_report(double since_t, double now_t)
+{
+    if (!s_cr_n) return;
+    /* the newest ring entry at or before the stall's start (else the oldest one) */
+    int best = -1;
+    for (int k = 0; k < s_cr_n && k < CPU_RING; k++) {
+        const cpu_snap& s = s_cr[k];
+        if (s.t <= since_t && (best < 0 || s.t > s_cr[best].t)) best = k;
+    }
+    if (best < 0) { for (int k = 0; k < s_cr_n && k < CPU_RING; k++) if (best < 0 || s_cr[k].t < s_cr[best].t) best = k; }
+    static cpu_snap cur; stall_cpu_take(cur, now_t);
+    static double ghz = 0.0;
+    if (ghz == 0.0) { LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); const unsigned long long ta = __rdtsc();
+                      Sleep(20); QueryPerformanceCounter(&b); const unsigned long long tb = __rdtsc();
+                      ghz = (double)(tb - ta) / ((double)(b.QuadPart - a.QuadPart) * 1e9 / (double)f.QuadPart); }
+    const double wall = now_t - s_cr[best].t;
+    int idx[256]; double ms[256]; double sum = 0.0;
+    for (int i = 0; i < s_nct; i++) { idx[i] = i; ms[i] = (double)(cur.cyc[i] - s_cr[best].cyc[i]) / (ghz * 1e6); sum += ms[i]; }
+    for (int i = 0; i < s_nct; i++) for (int j = i + 1; j < s_nct; j++) if (ms[idx[j]] > ms[idx[i]]) { int x = idx[i]; idx[i] = idx[j]; idx[j] = x; }
+    DWORD_PTR pm = 0, sm = 0; unsigned ncores = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) ncores++;
+    char b[3000]; int o = snprintf(b, sizeof b, "[stall-cpu] %.1f ms window (from %.1f ms before the stall's start): threads used %.1f core-ms of %u x %.1f = %.0f%%:",
+                                   wall, since_t - s_cr[best].t, sum, ncores, wall, ncores ? 100.0 * sum / (ncores * wall) : 0.0);
+    for (int r = 0; r < 14 && r < s_nct && o < (int)sizeof b - 120; r++) {
+        const int i = idx[r]; if (ms[i] < 0.5) break;
+        o += snprintf(b + o, sizeof b - o, " | %s(%lu) %.1f", s_ct[i].name[0] ? s_ct[i].name : "?", (unsigned long)s_ct[i].tid, ms[i]);
+    }
+    fprintf(stderr, "%s\n", b);
+}
 DWORD WINAPI stall_probe_ms(LPVOID)
 {
     g_ppu_chain_hook = stall_chain_hook;
@@ -1103,12 +1168,20 @@ DWORD WINAPI stall_probe_ms(LPVOID)
     fprintf(stderr, "[stall] probe on: TOD_STALL_MS=%ld, at most %d dumps\n", lim, maxd);
     const bool lite = getenv("TOD_STALL_LITE") && getenv("TOD_STALL_LITE")[0] == '1';   /* 3 snapshots of the hot threads only (+0, +20, +50 ms) */
     if (lite) stall_lite_refresh();
+    const bool cpu = getenv("TOD_STALL_CPU") && getenv("TOD_STALL_CPU")[0] == '1';
+    if (cpu) stall_cpu_refresh();
     for (;;) {
         Sleep(2);
+        if (cpu && !reported) {
+            if (GetTickCount64() - s_ct_tick > 5000) stall_cpu_refresh();
+            const double tn = now_ms();
+            if (tn - s_cr_last >= 10.0) { stall_cpu_take(s_cr[s_cr_n % CPU_RING], tn); s_cr_n++; s_cr_last = tn; }
+        }
         if (lite && !reported && GetTickCount64() - s_lt_tick > 5000) stall_lite_refresh();   /* thread list kept fresh while nothing is stalled */
         const long f = g_frames_presented; const double t = now_ms();
         if (f != last) {
             const double gap = t - last_t;
+            if (reported && cpu) stall_cpu_report(last_t, t);
             if (reported) { fprintf(stderr, "[stall] ended: %.1f ms without a presented frame (dump #%d)\n", gap, dumps); V2EV("stall_end", "\"ms\":%.1f", gap); reported = 0; steady = 0; }
             else if (gap > 2.0 * lim) steady = 0;
             else steady += (unsigned)(f - last);
@@ -1131,9 +1204,14 @@ DWORD WINAPI stall_probe_ms(LPVOID)
         anim_hle_dump_stall();
         spurs_policy_dump_stall();
         if (lite) {
+            /* TOD_STALL_LITE_EVERY=<ms> (2026-12-18): a snapshot every <ms> ms until a frame is presented (at most 120), so the
+             * whole stall is sampled, not its first 50 ms; unset = the old +20 / +50 ms pair. */
+            static const long every = getenv("TOD_STALL_LITE_EVERY") ? atol(getenv("TOD_STALL_LITE_EVERY")) : 0;
             static const double at[2] = { 20.0, 50.0 };
-            for (int k = 0; k < 2; k++) {
-                while (now_ms() - t0 < at[k]) Sleep(1);
+            for (int k = 0; every > 0 ? k < 120 : k < 2; k++) {
+                const double due = every > 0 ? (double)every * (k + 1) : at[k];
+                while (now_ms() - t0 < due) Sleep(1);
+                if (every > 0 && g_frames_presented != f) break;
                 const double ts = now_ms();
                 stall_lite_snapshot(k + 1, ts - t0);
                 lite_cost += now_ms() - ts;
